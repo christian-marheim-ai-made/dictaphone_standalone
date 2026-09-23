@@ -70,4 +70,4 @@ Write-Host '  Tip: choose your input device and EN / NO / NN in the page before 
 Write-Host ''
 
 # Runs the (re)built debug binary. Add --release for an optimized build.
-cargo run --quiet --manifest-path (Join-Path $root 'Cargo.toml')
+cargo run --quiet --bin dictaphone --manifest-path (Join-Path $root 'Cargo.toml')

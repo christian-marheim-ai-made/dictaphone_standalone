@@ -11,6 +11,8 @@ version = "0.1.0"
 edition = "2021"
 description = "Local hardened speech-to-text dictaphone (no listener). Records audio, batch-transcribes with whisper.cpp, lets you correct, hands off clean text."
 license = "MIT OR Apache-2.0"
+# The core crate also builds `fake-whisper-server` (a test stand-in), so a bare `cargo run` needs this.
+default-run = "dictaphone"
 
 [dependencies]
 dictaphone-core = { path = "crates/dictaphone-core" }

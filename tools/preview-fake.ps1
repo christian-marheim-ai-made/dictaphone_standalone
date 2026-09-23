@@ -34,4 +34,4 @@ $env:DICTAPHONE_BIND = "127.0.0.1:$Port"
 $env:CARGO_TARGET_DIR = 'C:\claude-target\dictaphone'
 
 Write-Host "Dictaphone (FAKE engine) -> http://127.0.0.1:$Port   data: $data"
-cargo run --quiet --manifest-path (Join-Path $root 'Cargo.toml')
+cargo run --quiet --bin dictaphone --manifest-path (Join-Path $root 'Cargo.toml')
