@@ -231,3 +231,4 @@ kbd { background: var(--panel-2); border: 1px solid var(--border); border-radius
 .seg-toggle button.active { background: var(--accent); color: #fff; }
 .badge-lang { color: var(--text); border-color: var(--accent); font-weight: 600; letter-spacing: 0.04em; }
 .rec-badges { display: inline-flex; gap: 4px; align-items: center; }
+.hint.warning { color: var(--warn); }

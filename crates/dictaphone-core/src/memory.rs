@@ -55,6 +55,20 @@ pub struct CorrectionSuggestion {
     pub count: u32,
 }
 
+/// One substitution a recording has taught the memory (`recognized` → `corrected`, as written).
+/// Stored with the recording so re-saving its Verbatim text reconciles instead of re-counting.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LearnedPair {
+    pub recognized: String,
+    pub corrected: String,
+}
+
+impl LearnedPair {
+    fn key(&self) -> (String, String) {
+        (core(&self.recognized), core(&self.corrected))
+    }
+}
+
 /// Serde default for a file written before the `markers` field existed: the English defaults, which
 /// were the only defaults at the time.
 fn legacy_default_markers() -> Vec<String> {
@@ -118,17 +132,49 @@ impl MemoryData {
 pub struct MemoryStore {
     path: PathBuf,
     data: Mutex<MemoryData>,
+    /// Where an unreadable memory file was set aside at open, if that happened.
+    quarantined: Option<PathBuf>,
+}
+
+/// Move an unreadable memory file aside as `<name>.corrupt-<UTC timestamp>` so nothing overwrites it.
+fn quarantine(path: &std::path::Path) -> Result<PathBuf> {
+    let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "memory.json".into());
+    let target = path.with_file_name(format!("{name}.corrupt-{}", Utc::now().format("%Y%m%dT%H%M%SZ")));
+    std::fs::rename(path, &target)
+        .with_context(|| format!("setting aside unreadable memory {} -> {}", path.display(), target.display()))?;
+    Ok(target)
 }
 
 impl MemoryStore {
     /// Open (or start empty) the memory at `path` (e.g. `data/memory-shared.json`). A file written
     /// before a language existed gets that language's default markers added once, and is saved.
+    ///
+    /// A missing file starts a fresh memory. A file that exists but cannot be parsed is **set aside**
+    /// (see [`Self::quarantined`]) and a fresh memory starts — it is never silently overwritten. Any
+    /// other read error (e.g. the file is locked) is returned: better to refuse to start than to
+    /// risk writing over the owner's glossary and corrections.
     pub fn open(path: PathBuf) -> Result<Self> {
-        let (data, from_file) = match std::fs::read_to_string(&path) {
-            Ok(s) => (serde_json::from_str(&s).unwrap_or_default(), true),
-            Err(_) => (MemoryData::default(), false),
+        let (data, from_file, quarantined) = match std::fs::read(&path) {
+            Ok(bytes) => match std::str::from_utf8(&bytes)
+                .map_err(anyhow::Error::from)
+                .and_then(|s| serde_json::from_str::<MemoryData>(s).map_err(anyhow::Error::from))
+            {
+                Ok(d) => (d, true, None),
+                Err(e) => {
+                    let q = quarantine(&path)?;
+                    tracing::error!(
+                        path = %path.display(),
+                        set_aside_as = %q.display(),
+                        error = %e,
+                        "voice memory could not be read — the file was set aside untouched and a fresh memory started"
+                    );
+                    (MemoryData::default(), false, Some(q))
+                }
+            },
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (MemoryData::default(), false, None),
+            Err(e) => return Err(e).with_context(|| format!("reading voice memory {}", path.display())),
         };
-        let store = MemoryStore { path, data: Mutex::new(data) };
+        let store = MemoryStore { path, data: Mutex::new(data), quarantined };
         if from_file {
             let mut d = store.data.lock().unwrap();
             let seeded = d.seed_markers();
@@ -143,6 +189,11 @@ impl MemoryStore {
             }
         }
         Ok(store)
+    }
+
+    /// If the memory file was unreadable at open: where it was set aside.
+    pub fn quarantined(&self) -> Option<&std::path::Path> {
+        self.quarantined.as_deref()
     }
 
     fn persist(&self, data: &MemoryData) -> Result<()> {
@@ -229,7 +280,81 @@ impl MemoryStore {
         self.persist(&d)
     }
 
-    /// Learn from a raw → verbatim correction in `language`: record each single-word substitution.
+    /// Reconcile what ONE recording teaches: `previous` is what it taught at its last save (empty the
+    /// first time); the return value is what it teaches now — store it with the recording and pass it
+    /// back next time. New substitutions count once, substitutions that disappeared (a half-typed
+    /// word replaced by the finished one, or a fix the owner reverted) are withdrawn, and saving the
+    /// same text again changes nothing. So a correction's count is the number of recordings that
+    /// made it, however often the page autosaves.
+    pub fn relearn(
+        &self,
+        raw_text: &str,
+        verbatim_text: &str,
+        language: Lang,
+        previous: &[LearnedPair],
+    ) -> Result<Vec<LearnedPair>> {
+        let mut current: Vec<LearnedPair> = Vec::new();
+        for (recognized, corrected) in word_substitutions(raw_text, verbatim_text) {
+            let pair = LearnedPair { recognized, corrected };
+            let (r, c) = pair.key();
+            if r.is_empty() || c.is_empty() || current.iter().any(|p| p.key() == pair.key()) {
+                continue;
+            }
+            current.push(pair);
+        }
+        let before: std::collections::HashSet<(String, String)> = previous.iter().map(LearnedPair::key).collect();
+        let now_keys: std::collections::HashSet<(String, String)> = current.iter().map(LearnedPair::key).collect();
+
+        let now = Utc::now();
+        let mut d = self.data.lock().unwrap();
+        let mut changed = false;
+        let find = |d: &MemoryData, (r, c): &(String, String)| {
+            d.corrections
+                .iter()
+                .position(|e| e.language == language && core(&e.recognized) == *r && core(&e.corrected) == *c)
+        };
+        for p in current.iter().filter(|p| !before.contains(&p.key())) {
+            match find(&d, &p.key()) {
+                Some(i) => {
+                    d.corrections[i].count += 1;
+                    d.corrections[i].last_seen = now;
+                }
+                None => d.corrections.push(CorrectionEvent {
+                    recognized: p.recognized.clone(),
+                    corrected: p.corrected.clone(),
+                    count: 1,
+                    created_at: now,
+                    last_seen: now,
+                    language,
+                }),
+            }
+            changed = true;
+        }
+        for p in previous.iter().filter(|p| !now_keys.contains(&p.key())) {
+            if let Some(i) = find(&d, &p.key()) {
+                if d.corrections[i].count <= 1 {
+                    d.corrections.remove(i);
+                } else {
+                    d.corrections[i].count -= 1;
+                }
+                changed = true;
+            }
+        }
+        if changed {
+            tracing::info!(
+                %language,
+                taught = current.len(),
+                withdrawn = previous.iter().filter(|p| !now_keys.contains(&p.key())).count(),
+                "voice memory: reconciled a recording's corrections"
+            );
+            self.persist(&d)?;
+        }
+        Ok(current)
+    }
+
+    /// Teach every single-word substitution of one raw → verbatim pair ONCE, adding to the counts —
+    /// a one-shot teach (tests, imports). The page's Verbatim editor uses [`Self::relearn`], which
+    /// is idempotent per recording.
     pub fn learn(&self, raw_text: &str, verbatim_text: &str, language: Lang) -> Result<usize> {
         let subs = word_substitutions(raw_text, verbatim_text);
         if subs.is_empty() {
@@ -395,6 +520,62 @@ fn word_substitutions(raw: &str, verbatim: &str) -> Vec<(String, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn counts(mem: &MemoryStore) -> Vec<(String, String, u32)> {
+        let mut v: Vec<(String, String, u32)> =
+            mem.list_corrections().into_iter().map(|c| (c.recognized, c.corrected, c.count)).collect();
+        v.sort();
+        v
+    }
+
+    /// REGISTER 1: the page autosaves the Verbatim box every 700 ms while you type. Each save
+    /// reconciles what THIS recording teaches, so half-typed words are withdrawn and repeated saves
+    /// do not inflate the count.
+    #[test]
+    fn autosaves_while_typing_teach_one_correction_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let mem = MemoryStore::open(dir.path().join("m.json")).unwrap();
+        let raw = "we use tokyo for async";
+        let mut taught = Vec::new();
+        for typing in ["we use Tok for async", "we use Toki for async", "we use Tokio for async",
+                       "we use Tokio for async", "we use Tokio for async"] {
+            taught = mem.relearn(raw, typing, Lang::En, &taught).unwrap();
+        }
+        assert_eq!(counts(&mem), vec![("tokyo".into(), "Tokio".into(), 1)]);
+        assert_eq!(taught.len(), 1);
+    }
+
+    #[test]
+    fn two_recordings_with_the_same_fix_count_twice_and_a_revert_unlearns() {
+        let dir = tempfile::tempdir().unwrap();
+        let mem = MemoryStore::open(dir.path().join("m.json")).unwrap();
+        let a = mem.relearn("start tokyo now", "start Tokio now", Lang::En, &[]).unwrap();
+        let _b = mem.relearn("the tokyo runtime", "the Tokio runtime", Lang::En, &[]).unwrap();
+        assert_eq!(counts(&mem), vec![("tokyo".into(), "Tokio".into(), 2)]);
+        // Recording A's owner puts the text back the way the recognizer had it: A no longer teaches it.
+        let a = mem.relearn("start tokyo now", "start tokyo now", Lang::En, &a).unwrap();
+        assert!(a.is_empty());
+        assert_eq!(counts(&mem), vec![("tokyo".into(), "Tokio".into(), 1)]);
+    }
+
+    /// REGISTER 2: an unreadable memory file is set aside (never overwritten) and reported.
+    #[test]
+    fn a_corrupt_memory_file_is_quarantined_not_overwritten() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("memory-shared.json");
+        let damaged = b"{ \"glossary\": [ { \"canonical\": \"Tokio\", truncated";
+        std::fs::write(&path, damaged).unwrap();
+
+        let mem = MemoryStore::open(path.clone()).unwrap();
+        let q = mem.quarantined().expect("the unreadable file is reported").to_path_buf();
+        assert_eq!(std::fs::read(&q).unwrap(), damaged, "the damaged bytes are kept intact");
+        assert!(q.file_name().unwrap().to_string_lossy().starts_with("memory-shared.json.corrupt-"));
+
+        // Working on proceeds with a fresh memory and never touches the quarantined copy.
+        mem.add_term("Bevy".into(), vec![]).unwrap();
+        assert_eq!(std::fs::read(&q).unwrap(), damaged);
+        assert!(std::fs::read_to_string(&path).unwrap().contains("Bevy"));
+    }
 
     #[test]
     fn single_word_mishearing_is_extracted() {

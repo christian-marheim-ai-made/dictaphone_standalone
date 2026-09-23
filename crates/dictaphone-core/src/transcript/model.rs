@@ -190,6 +190,10 @@ pub struct RecordingMeta {
     pub flags: Vec<ReviewFlag>,
     pub has_verbatim: bool,
     pub has_editorial: bool,
+    /// What this recording's Verbatim text has taught the voice memory so far (reconciled on each
+    /// save, so autosaves never double-count; see `MemoryStore::relearn`).
+    #[serde(default)]
+    pub learned: Vec<crate::memory::LearnedPair>,
     pub approval: Option<Approval>,
     /// If the job failed, why (kept for display + retry).
     pub failure_reason: Option<String>,
@@ -212,6 +216,7 @@ impl RecordingMeta {
             flags: Vec::new(),
             has_verbatim: false,
             has_editorial: false,
+            learned: Vec::new(),
             approval: None,
             failure_reason: None,
             transcribe_ms: None,

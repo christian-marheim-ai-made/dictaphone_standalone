@@ -134,6 +134,12 @@ async function loadStatus() {
       $("record-hint").textContent =
         "Running the FAKE engine (no model installed yet) — transcripts are placeholder text. Recording, review and handoff all work.";
     }
+    if (s.memory_warning) {
+      // The voice memory file was unreadable at startup and was set aside untouched — say so loudly.
+      $("record-hint").textContent = "⚠ " + s.memory_warning;
+      $("record-hint").classList.add("warning");
+      toast(s.memory_warning, 15000);
+    }
   } catch (e) { /* ignore */ }
 }
 

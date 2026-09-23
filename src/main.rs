@@ -36,6 +36,8 @@ pub struct AppState {
     pub memory: Arc<memory::MemoryStore>,
     /// Static description of the active engine (for the UI).
     pub engine_info: EngineInfo,
+    /// Serializes Verbatim saves' memory reconciliation (see `api::put_verbatim`).
+    pub learn_lock: Mutex<()>,
 }
 
 pub type Shared = Arc<AppState>;
@@ -123,6 +125,7 @@ async fn main() -> anyhow::Result<()> {
         capture: Mutex::new(api::CaptureSlot::Idle),
         memory,
         engine_info: engine_info.clone(),
+        learn_lock: Mutex::new(()),
     });
 
     let web_dir = std::env::var_os("DICTAPHONE_WEB")

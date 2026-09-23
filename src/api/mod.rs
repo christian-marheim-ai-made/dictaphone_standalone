@@ -120,6 +120,9 @@ struct StatusResp {
     default_language: Lang,
     /// Every dictation language the tool knows, for the client's toggle.
     languages: Vec<LangInfo>,
+    /// Set when the voice-memory file could not be read at startup: where it was set aside.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    memory_warning: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -202,6 +205,9 @@ async fn status(State(st): State<Shared>) -> Json<StatusResp> {
         recording,
         default_language: st.config.language,
         languages: Lang::ALL.iter().map(|&l| LangInfo { code: l, label: l.label() }).collect(),
+        memory_warning: st.memory.quarantined().map(|q| {
+            format!("The voice memory file could not be read; it was set aside as {} and a fresh memory started.", q.display())
+        }),
     })
 }
 
@@ -431,14 +437,21 @@ async fn put_verbatim(
     Path(id): Path<Uuid>,
     Json(req): Json<TextReq>,
 ) -> Result<Json<OkResp>, AppError> {
+    // One learning step at a time: the page autosaves, and two overlapping saves of the same
+    // recording must not both reconcile against the same "previously taught" list.
+    let _learning = st.learn_lock.lock().unwrap();
     let mut meta = st.store.get_meta(id).ok_or(AppError::NotFound)?;
     st.store.write_verbatim(id, &VerbatimRevision { text: req.text.clone(), updated_at: Utc::now() })?;
     meta.has_verbatim = true;
-    st.store.save_meta(&meta)?;
-    // Learn recognition corrections from the raw → verbatim diff (suggestion-only; never editorial).
+    // Learn recognition corrections from the raw → verbatim diff (suggestion-only; never editorial),
+    // reconciled per recording so autosaves and half-typed words never inflate or pollute the memory.
     if let Ok(Some(raw)) = st.store.read_raw(id) {
-        let _ = st.memory.learn(&raw.text(), &req.text, meta.language);
+        match st.memory.relearn(&raw.text(), &req.text, meta.language, &meta.learned) {
+            Ok(now) => meta.learned = now,
+            Err(e) => tracing::warn!(%id, error = %e, "verbatim saved, but the voice memory could not be updated"),
+        }
     }
+    st.store.save_meta(&meta)?;
     Ok(Json(OkResp { ok: true }))
 }
 
