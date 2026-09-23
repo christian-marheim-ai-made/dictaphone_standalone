@@ -103,6 +103,7 @@ The engineering is in transcription quality, not plumbing. Against the real fail
 | `DICTAPHONE_WEB` | `web` | Static UI directory |
 | `DICTAPHONE_BIND` | `127.0.0.1:7867` | Loopback bind address |
 | `DICTAPHONE_LANG` | `en` | Default language for new recordings: `en`, `no` (Bokmål) or `nn` (Nynorsk); also `--lang` on the command line |
+| `DICTAPHONE_CLIPBOARD` | `1` | Copy approved text to the clipboard (`0` = the approved file only) |
 | `DICTAPHONE_LOW_CONF` | `0.55` | Below this avg token-prob, a segment is flagged |
 | `DICTAPHONE_MAX_RECORDING_SECS` | `3600` | Hard cap on a recording |
 | `DICTAPHONE_TRANSCRIBE_TIMEOUT_SECS` | `1800` | Kill the recognizer after this |

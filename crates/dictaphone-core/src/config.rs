@@ -18,6 +18,7 @@
 //! | `DICTAPHONE_THREADS` | recognition threads (default: all cores but one) |
 //! | `DICTAPHONE_VRAM_RESERVE_MB` | VRAM to leave free for everything else when starting residents (2048) |
 //! | `DICTAPHONE_RESIDENT_IDLE_MINS` | stop a resident after this many idle minutes (20; 0 = never) |
+//! | `DICTAPHONE_CLIPBOARD` | copy approved text to the clipboard (1; 0 = the approved file only) |
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -63,6 +64,10 @@ pub struct Config {
     pub language: Lang,
     /// Which recognition engine to use.
     pub engine: EngineConfig,
+    /// Copy approved text to the system clipboard (`DICTAPHONE_CLIPBOARD`, default on). Off, the
+    /// approved file is the only handoff — tests and headless consumers must never overwrite the
+    /// user's clipboard.
+    pub clipboard: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -171,6 +176,7 @@ impl Config {
             glossary: default_glossary(),
             language: default_language(),
             engine,
+            clipboard: env_u64("DICTAPHONE_CLIPBOARD", 1) != 0,
         }
     }
 

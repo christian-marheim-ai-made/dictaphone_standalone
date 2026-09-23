@@ -25,8 +25,11 @@ fn fake_engines() -> Arc<crate::engine::registry::Engines> {
     Arc::new(crate::engine::registry::Engines::single("fake", None, Arc::new(FakeTranscriber::default())))
 }
 
-fn test_config(data_dir: std::path::PathBuf) -> Config {
+/// A deterministic config for tests: the fake engine, and the clipboard OFF — the suite must never
+/// overwrite the owner's clipboard (it did until 2026-09-24, REGISTER row 18).
+pub(crate) fn test_config(data_dir: std::path::PathBuf) -> Config {
     Config {
+        clipboard: false,
         memory_path: data_dir.join("memory.json"),
         data_dir,
         bind_addr: "127.0.0.1:0".into(),
