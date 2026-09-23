@@ -316,7 +316,9 @@ Commits are on `main` (`git log`); the suite counts are re-run at each commit, n
 | — | `66ac404` | the suite never writes the owner's clipboard (REGISTER 18) |
 | S3 + S5 | `4187e74` | resident servers; the wrong-language check, judged by the model serving English (S5b) |
 | S4b oracle | `e64d31d` | the HTTP contract pinned: one scripted session, every response, byte-compared |
-| S4b L2 | after `e64d31d` | a runtime-free job runner: one worker thread, no tokio in the core |
+| S4b L2 | `8a2e051` | a runtime-free job runner: one worker thread, no tokio in the core |
+| — | `5dd4fea` | `run.ps1` and the preview launch the app again (a second binary since S3; REGISTER 25) |
+| S4b | after `5dd4fea` | the `Dictaphone` facade; HTTP handlers become adapters; `examples/dictate.rs` |
 
 ### S3 live verification (2026-09-24, CPU-only engine, through the running app, throw-away data)
 

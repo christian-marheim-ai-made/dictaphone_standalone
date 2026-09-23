@@ -110,6 +110,30 @@ dictaphone bench benchmark\no --lang nn --model nb-large              # scored a
 Nynorsk `.nn.txt` reference (edit them to what you actually said). `--model` takes a configured
 model id or a GGML file; several `--model`s give one results table.
 
+## From your own Rust program
+
+The whole tool is one value, `dictaphone_core::Dictaphone`: record or import, wait, read the
+transcript and its flags, correct, approve, compare, manage models. It blocks and needs no async
+runtime, so it fits a plain program, a game loop, or an async app's blocking pool. The web app's
+HTTP handlers are thin adapters over it.
+
+```rust
+let d = Dictaphone::open(Config::from_env())?;
+d.start(None, Some(Lang::No))?;                 // the default microphone, written as Bokmål
+std::thread::sleep(Duration::from_secs(5));
+let id = d.stop()?;
+d.wait_ready(id, Duration::from_secs(300))?;
+println!("{}", d.detail(id)?.raw_text.unwrap_or_default());
+```
+
+`crates/dictaphone-core/examples/dictate.rs` is a complete program. With no engine configured it
+runs on the fake engine and keeps its data in a temp folder:
+
+```powershell
+cargo run -p dictaphone-core --example dictate -- --file fixtures/bench/jfk.wav --lang no
+cargo run -p dictaphone-core --example dictate -- --seconds 5     # records the default microphone
+```
+
 ## What makes it a *hardened* dictaphone
 
 The engineering is in transcription quality, not plumbing. Against the real failure modes of
@@ -190,21 +214,26 @@ cargo build
 cargo test -p dictaphone-core trades_fixture_real_engine -- --ignored
 ```
 
-@@STATUS@@
+Status 2026-09-24 (RTX 3090 machine, whisper.cpp 1.9.1; every check on the CPU-only engine or on
+fakes, never the GPU): `cargo test --workspace` = 110 unit rows + 1 ignored (the real-engine
+fixture), 12 resident-engine rows against `fake-whisper-server`, 1 HTTP contract test and 1 doc
+example; `cargo clippy --workspace --all-targets` clean.
 
 Layout — a Cargo workspace with two crates:
 
-- `crates/dictaphone-core` — the embeddable library, with no web-server dependency: `audio` (cpal
+- `crates/dictaphone-core` — the embeddable library, with no web-server dependency and no async
+  runtime: `facade.rs` (the `Dictaphone` type — the surface for other apps and the game), `audio` (cpal
   capture, WAV/Lanczos resample, `symphonia` import decode, relative silence measure), `engine` (the
   `Transcriber` seam: fake, whisper-cli per run, resident whisper-server with the GPU-room guard, the
   per-language model registry), `transcript` (three-layer model, language packs, flagging, JSON
-  store, marker structuring), `jobs` (state machine + runner, compare, re-transcribe), `memory.rs`
+  store, marker structuring), `jobs` (state machine + a one-worker runner, compare, re-transcribe), `memory.rs`
   (glossary / learned corrections / markers), `bench.rs` (WER benchmark + corpus recorder),
   `skeleton.rs` (integration tests). `tests/resident.rs` drives the resident engine against
   `fake-whisper-server`, a stand-in built from `src/bin/`, so crashes, slow loads, a full GPU and a
   killed app are all tested without a model.
 - the `dictaphone` app at the root — `src/main.rs` (composition root + headless subcommands),
-  `src/api` (loopback REST), and `web/` (UI, doubles as the manual test page).
+  `src/api` (loopback REST: thin adapters over the facade; `golden.rs` pins every response the page
+  receives against `golden_api.txt`), and `web/` (UI, doubles as the manual test page).
 
 Tools: `tools\preview-fake.ps1` runs the page on the fake engines on port 7877 with throw-away data
 under `%TEMP%` (`-Models` adds three fake models, so the Engines panel and Compare have something to

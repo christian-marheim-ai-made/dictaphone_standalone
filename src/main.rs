@@ -1,13 +1,13 @@
 //! Dictaphone — a local, hardened speech-to-text dictaphone (no listener).
 //!
-//! Composition root: wires config → store → engine → job runner → HTTP, and serves the local web UI
-//! on loopback only. Everything but HTTP lives in the `dictaphone-core` library crate. See
-//! `docs/PLAN.md` for the full design and decisions log.
+//! Composition root: opens the [`Dictaphone`] facade from the environment and serves it over HTTP
+//! with the local web UI, on loopback only. Everything but HTTP lives in the `dictaphone-core`
+//! library crate. See `docs/PLAN.md` for the full design and decisions log.
 
 mod api;
 
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::Context;
@@ -18,29 +18,12 @@ use dictaphone_core::bench;
 use dictaphone_core::build_engines;
 use dictaphone_core::config::Config;
 use dictaphone_core::engine::TranscribeOpts;
-use dictaphone_core::jobs::manager::JobManager;
-use dictaphone_core::memory;
 use dictaphone_core::transcript::flags::compute_flags;
 use dictaphone_core::transcript::lang::Lang;
-use dictaphone_core::transcript::model::EngineInfo;
-use dictaphone_core::transcript::store::TranscriptStore;
+use dictaphone_core::Dictaphone;
 
-/// Shared application state (behind an `Arc`, used as axum state).
-pub struct AppState {
-    pub config: Config,
-    pub store: Arc<TranscriptStore>,
-    pub jobs: JobManager,
-    /// The single capture slot (Idle / Starting / Recording).
-    pub capture: Mutex<api::CaptureSlot>,
-    /// Personal glossary + learned corrections.
-    pub memory: Arc<memory::MemoryStore>,
-    /// Static description of the active engine (for the UI).
-    pub engine_info: EngineInfo,
-    /// Serializes Verbatim saves' memory reconciliation (see `api::put_verbatim`).
-    pub learn_lock: Mutex<()>,
-}
-
-pub type Shared = Arc<AppState>;
+/// The facade, shared by every HTTP handler (axum state).
+pub type Shared = Arc<Dictaphone>;
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
@@ -90,65 +73,12 @@ async fn main() -> anyhow::Result<()> {
         return bench::record_corpus(&config, Path::new(dir), prompts);
     }
 
-    std::fs::create_dir_all(&config.data_dir)
-        .with_context(|| format!("creating data dir {}", config.data_dir.display()))?;
-
-    let store = Arc::new(TranscriptStore::open(config.recordings_dir())?);
-
-    // One-time migration: earlier builds kept memory per-profile at <data>/memory.json. If the
-    // shared file doesn't exist yet but a per-profile one does, carry it over.
-    let legacy_memory = config.data_dir.join("memory.json");
-    if !config.memory_path.exists() && legacy_memory.exists() {
-        if let Some(parent) = config.memory_path.parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
-        match std::fs::copy(&legacy_memory, &config.memory_path) {
-            Ok(_) => tracing::info!(
-                "migrated per-profile memory {} -> shared {}",
-                legacy_memory.display(),
-                config.memory_path.display()
-            ),
-            Err(e) => tracing::warn!(error = %e, "could not migrate per-profile memory"),
-        }
-    }
-    let memory = Arc::new(memory::MemoryStore::open(config.memory_path.clone())?);
-
-    let engines = Arc::new(build_engines(&config));
-    // What a recording in the default language would run with (the status badge shows this).
-    let mut default_glossary = config.glossary.clone();
-    default_glossary.extend(memory.prompt_terms());
-    let default_model = engines.for_language(config.language);
-    let mut engine_info = default_model.engine.describe(&TranscribeOpts {
-        language: config.language,
-        glossary: default_glossary,
-        timeout: Duration::from_secs(config.transcribe_timeout_secs),
-        work_dir: config.data_dir.clone(),
-        language_probe: false,
-    });
-    engine_info.model_id = Some(default_model.id.clone());
-
-    // Residents (when DICTAPHONE_WHISPER_SERVER_BIN is set): stop idle ones, and load the models
-    // that serve a language now, so the first dictation does not wait for a model load.
-    dictaphone_core::Engines::start_reaper(&engines);
-    if let dictaphone_core::config::EngineConfig::Whisper(w) = &config.engine {
-        if w.server_binary.is_some() && w.resident_warm {
-            dictaphone_core::Engines::warm_up_in_background(&engines);
-        }
-    }
-
-    let jobs = JobManager::new(store.clone(), engines.clone(), config.clone(), memory.clone());
-    // Resume anything left mid-flight by a previous run.
-    jobs.recover_incomplete();
-
-    let state: Shared = Arc::new(AppState {
-        config: config.clone(),
-        store,
-        jobs,
-        capture: Mutex::new(api::CaptureSlot::Idle),
-        memory,
-        engine_info: engine_info.clone(),
-        learn_lock: Mutex::new(()),
-    });
+    // The whole dictaphone — data dir, store, the shared voice memory, the engines (residents are
+    // reaped when idle and, unless DICTAPHONE_RESIDENT_WARM=0, start loading now), the job runner and
+    // any job a previous run left mid-flight — is the library facade; this binary serves it.
+    let dictaphone = Dictaphone::open(config.clone())?;
+    let engine_info = dictaphone.engine_info().clone();
+    let state: Shared = Arc::new(dictaphone);
 
     let web_dir = std::env::var_os("DICTAPHONE_WEB")
         .map(PathBuf::from)

@@ -11,7 +11,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use axum::body::Body;
@@ -53,37 +53,10 @@ fn engines() -> Arc<Engines> {
 }
 
 /// Build the app the way `main` does, on the fake models and a temp dir. This is the only function
-/// the facade move may change.
+/// the facade move changed: it used to assemble the app state by hand (e64d31d).
 fn app(dir: &Path) -> Router {
-    use dictaphone_core::engine::TranscribeOpts;
-    use dictaphone_core::jobs::manager::JobManager;
-    use dictaphone_core::memory::MemoryStore;
-    use dictaphone_core::transcript::store::TranscriptStore;
-    let config = config(dir);
-    std::fs::create_dir_all(&config.data_dir).unwrap();
-    let store = Arc::new(TranscriptStore::open(config.recordings_dir()).unwrap());
-    let memory = Arc::new(MemoryStore::open(config.memory_path.clone()).unwrap());
-    let engines = engines();
-    let default_model = engines.for_language(config.language);
-    let mut engine_info = default_model.engine.describe(&TranscribeOpts {
-        language: config.language,
-        glossary: config.glossary.clone(),
-        timeout: Duration::from_secs(config.transcribe_timeout_secs),
-        work_dir: config.data_dir.clone(),
-        language_probe: false,
-    });
-    engine_info.model_id = Some(default_model.id.clone());
-    let jobs = JobManager::new(store.clone(), engines, config.clone(), memory.clone());
-    let state = Arc::new(crate::AppState {
-        config,
-        store,
-        jobs,
-        capture: Mutex::new(super::CaptureSlot::Idle),
-        memory,
-        engine_info,
-        learn_lock: Mutex::new(()),
-    });
-    super::router(state, PathBuf::from("web"))
+    let dictaphone = dictaphone_core::Dictaphone::with_engines(config(dir), engines()).unwrap();
+    super::router(Arc::new(dictaphone), PathBuf::from("web"))
 }
 
 /// Replaces run-to-run noise with stable placeholders; ids keep their identity (`<id1>`, `<id2>`).
