@@ -2,6 +2,9 @@
 //! *controls and reviews*; capture and recognition happen in the Rust process. Progress is observed
 //! by polling recording state (no websockets — this is a batch dictaphone).
 
+#[cfg(test)]
+mod golden;
+
 use axum::{
     body::Bytes,
     extract::{DefaultBodyLimit, Path, Query, State},

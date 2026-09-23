@@ -34,6 +34,8 @@ tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 
 [dev-dependencies]
 tempfile = "3"
+# `ServiceExt::oneshot` drives the router in the HTTP contract test (src/api/golden.rs).
+tower = { version = "0.5", features = ["util"] }
 
 [profile.release]
 opt-level = 3

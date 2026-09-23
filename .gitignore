@@ -15,3 +15,6 @@ whisper-cli.exe
 # editor / OS cruft
 *.log
 .DS_Store
+
+# A failing HTTP contract test writes what it got next to the golden (src/api/golden.rs).
+*.got.txt

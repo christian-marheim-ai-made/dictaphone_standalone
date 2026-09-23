@@ -1,0 +1,1432 @@
+GET /api/status -> 200
+{
+  "default_language": "en",
+  "engine": {
+    "engine_version": "0",
+    "flags": [
+      "deterministic"
+    ],
+    "language": "en",
+    "model": "large-v3",
+    "model_id": "large-v3",
+    "model_sha256": null,
+    "name": "fake"
+  },
+  "engine_kind": "fake",
+  "languages": [
+    {
+      "code": "en",
+      "label": "English"
+    },
+    {
+      "code": "no",
+      "label": "Norsk (bokmål)"
+    },
+    {
+      "code": "nn",
+      "label": "Nynorsk"
+    }
+  ],
+  "models": [
+    {
+      "default_for": [
+        "en"
+      ],
+      "id": "large-v3",
+      "kind": "fake",
+      "path": null,
+      "resident": null
+    },
+    {
+      "default_for": [
+        "no",
+        "nn"
+      ],
+      "id": "nb-large",
+      "kind": "fake",
+      "path": null,
+      "resident": null
+    }
+  ],
+  "recording": false
+}
+
+GET /api/level -> 200
+{
+  "id": null,
+  "level": 0.0,
+  "paused": false,
+  "recording": false
+}
+
+POST /api/record/stop -> 409
+{
+  "error": "no recording in progress"
+}
+
+POST /api/record/pause -> 409
+{
+  "error": "no recording in progress"
+}
+
+POST /api/record/cancel -> 200
+{
+  "ok": true
+}
+
+GET /api/recordings -> 200
+[]
+
+POST /api/import?ext=wav&name=jfk.wav&language=no -> 200
+{
+  "id": "<id1>"
+}
+
+# transcribed
+GET /api/recordings/<id1> -> 200
+{
+  "alternates": [],
+  "compare_pending": [],
+  "editorial": null,
+  "meta": {
+    "approval": null,
+    "created_at": "<time>",
+    "device_name": "import: jfk.wav",
+    "engine": {
+      "engine_version": "0",
+      "flags": [
+        "deterministic"
+      ],
+      "language": "no",
+      "model": "nb-large",
+      "model_id": "nb-large",
+      "model_sha256": null,
+      "name": "fake"
+    },
+    "failure_reason": null,
+    "flags": [
+      {
+        "char_end": 0,
+        "char_start": 0,
+        "kind": "wrong_language",
+        "note": "this sounds like English (97 %, heard by large-v3) but was transcribed as Norsk (bokmål) — the text may be a translation; re-transcribe as English?",
+        "replacement": "en",
+        "segment_index": null,
+        "snippet": ""
+      },
+      {
+        "char_end": 142,
+        "char_start": 115,
+        "kind": "low_confidence",
+        "note": "low confidence (avg_prob=0.41)",
+        "replacement": null,
+        "segment_index": 2,
+        "snippet": "planen planen planen planen"
+      },
+      {
+        "char_end": 26,
+        "char_start": 21,
+        "kind": "glossary_term",
+        "note": "glossary term — check spelling/case",
+        "replacement": null,
+        "segment_index": 0,
+        "snippet": "Tokio"
+      },
+      {
+        "char_end": 57,
+        "char_start": 53,
+        "kind": "negation",
+        "note": "negation — a dropped 'not' reverses meaning",
+        "replacement": null,
+        "segment_index": 1,
+        "snippet": "ikke"
+      },
+      {
+        "char_end": 92,
+        "char_start": 90,
+        "kind": "number",
+        "note": "number — verify (e.g. 15 vs 50)",
+        "replacement": null,
+        "segment_index": 1,
+        "snippet": "15"
+      },
+      {
+        "char_end": 114,
+        "char_start": 109,
+        "kind": "date",
+        "note": "date/time — verify",
+        "replacement": null,
+        "segment_index": 1,
+        "snippet": "mars."
+      },
+      {
+        "char_end": 142,
+        "char_start": 115,
+        "kind": "repetition",
+        "note": "repeated word — possible recognition loop",
+        "replacement": null,
+        "segment_index": 2,
+        "snippet": "planen ×4"
+      }
+    ],
+    "has_editorial": false,
+    "has_verbatim": false,
+    "id": "<id1>",
+    "language": "no",
+    "learned": [],
+    "quality": {
+      "clipped": false,
+      "clipping_ratio": 0.0,
+      "duration_ms": 11000,
+      "near_silent": false,
+      "peak": 0.7827082,
+      "rms": 0.14208521,
+      "speech_level": 0.27027452,
+      "speech_ratio": 0.66
+    },
+    "source_channels": 1,
+    "source_sample_rate": 16000,
+    "state": "ready_for_review",
+    "transcribe_ms": "<ms>"
+  },
+  "raw_text": "Vi bør kanskje bruke Tokio som async-runtime. Jeg er ikke sikker på at vi trenger mer enn 15 arbeidere innen mars. planen planen planen planen Teksting av Nicolai Winther",
+  "segments": [
+    {
+      "avg_prob": 0.94,
+      "index": 0,
+      "no_speech_prob": 0.0,
+      "t0_ms": 0,
+      "t1_ms": 3200,
+      "text": " Vi bør kanskje bruke Tokio som async-runtime.",
+      "tokens": [
+        {
+          "prob": 0.94,
+          "text": " Vi"
+        },
+        {
+          "prob": 0.94,
+          "text": " bør"
+        },
+        {
+          "prob": 0.94,
+          "text": " kanskje"
+        },
+        {
+          "prob": 0.94,
+          "text": " bruke"
+        },
+        {
+          "prob": 0.94,
+          "text": " Tokio"
+        },
+        {
+          "prob": 0.94,
+          "text": " som"
+        },
+        {
+          "prob": 0.94,
+          "text": " async-runtime."
+        }
+      ]
+    },
+    {
+      "avg_prob": 0.71,
+      "index": 1,
+      "no_speech_prob": 0.0,
+      "t0_ms": 3200,
+      "t1_ms": 7000,
+      "text": " Jeg er ikke sikker på at vi trenger mer enn 15 arbeidere innen mars.",
+      "tokens": [
+        {
+          "prob": 0.71,
+          "text": " Jeg"
+        },
+        {
+          "prob": 0.71,
+          "text": " er"
+        },
+        {
+          "prob": 0.71,
+          "text": " ikke"
+        },
+        {
+          "prob": 0.71,
+          "text": " sikker"
+        },
+        {
+          "prob": 0.71,
+          "text": " på"
+        },
+        {
+          "prob": 0.71,
+          "text": " at"
+        },
+        {
+          "prob": 0.71,
+          "text": " vi"
+        },
+        {
+          "prob": 0.71,
+          "text": " trenger"
+        },
+        {
+          "prob": 0.71,
+          "text": " mer"
+        },
+        {
+          "prob": 0.71,
+          "text": " enn"
+        },
+        {
+          "prob": 0.71,
+          "text": " 15"
+        },
+        {
+          "prob": 0.71,
+          "text": " arbeidere"
+        },
+        {
+          "prob": 0.71,
+          "text": " innen"
+        },
+        {
+          "prob": 0.71,
+          "text": " mars."
+        }
+      ]
+    },
+    {
+      "avg_prob": 0.41,
+      "index": 2,
+      "no_speech_prob": 0.0,
+      "t0_ms": 7000,
+      "t1_ms": 8600,
+      "text": " planen planen planen planen",
+      "tokens": [
+        {
+          "prob": 0.41,
+          "text": " planen"
+        },
+        {
+          "prob": 0.41,
+          "text": " planen"
+        },
+        {
+          "prob": 0.41,
+          "text": " planen"
+        },
+        {
+          "prob": 0.41,
+          "text": " planen"
+        }
+      ]
+    },
+    {
+      "avg_prob": 0.55,
+      "index": 3,
+      "no_speech_prob": 0.0,
+      "t0_ms": 8600,
+      "t1_ms": 11000,
+      "text": " Teksting av Nicolai Winther",
+      "tokens": [
+        {
+          "prob": 0.55,
+          "text": " Teksting"
+        },
+        {
+          "prob": 0.55,
+          "text": " av"
+        },
+        {
+          "prob": 0.55,
+          "text": " Nicolai"
+        },
+        {
+          "prob": 0.55,
+          "text": " Winther"
+        }
+      ]
+    }
+  ],
+  "verbatim": null
+}
+
+GET /api/recordings -> 200
+[
+  {
+    "approval": null,
+    "created_at": "<time>",
+    "device_name": "import: jfk.wav",
+    "engine": {
+      "engine_version": "0",
+      "flags": [
+        "deterministic"
+      ],
+      "language": "no",
+      "model": "nb-large",
+      "model_id": "nb-large",
+      "model_sha256": null,
+      "name": "fake"
+    },
+    "failure_reason": null,
+    "flags": [
+      {
+        "char_end": 0,
+        "char_start": 0,
+        "kind": "wrong_language",
+        "note": "this sounds like English (97 %, heard by large-v3) but was transcribed as Norsk (bokmål) — the text may be a translation; re-transcribe as English?",
+        "replacement": "en",
+        "segment_index": null,
+        "snippet": ""
+      },
+      {
+        "char_end": 142,
+        "char_start": 115,
+        "kind": "low_confidence",
+        "note": "low confidence (avg_prob=0.41)",
+        "replacement": null,
+        "segment_index": 2,
+        "snippet": "planen planen planen planen"
+      },
+      {
+        "char_end": 26,
+        "char_start": 21,
+        "kind": "glossary_term",
+        "note": "glossary term — check spelling/case",
+        "replacement": null,
+        "segment_index": 0,
+        "snippet": "Tokio"
+      },
+      {
+        "char_end": 57,
+        "char_start": 53,
+        "kind": "negation",
+        "note": "negation — a dropped 'not' reverses meaning",
+        "replacement": null,
+        "segment_index": 1,
+        "snippet": "ikke"
+      },
+      {
+        "char_end": 92,
+        "char_start": 90,
+        "kind": "number",
+        "note": "number — verify (e.g. 15 vs 50)",
+        "replacement": null,
+        "segment_index": 1,
+        "snippet": "15"
+      },
+      {
+        "char_end": 114,
+        "char_start": 109,
+        "kind": "date",
+        "note": "date/time — verify",
+        "replacement": null,
+        "segment_index": 1,
+        "snippet": "mars."
+      },
+      {
+        "char_end": 142,
+        "char_start": 115,
+        "kind": "repetition",
+        "note": "repeated word — possible recognition loop",
+        "replacement": null,
+        "segment_index": 2,
+        "snippet": "planen ×4"
+      }
+    ],
+    "has_editorial": false,
+    "has_verbatim": false,
+    "id": "<id1>",
+    "language": "no",
+    "learned": [],
+    "quality": {
+      "clipped": false,
+      "clipping_ratio": 0.0,
+      "duration_ms": 11000,
+      "near_silent": false,
+      "peak": 0.7827082,
+      "rms": 0.14208521,
+      "speech_level": 0.27027452,
+      "speech_ratio": 0.66
+    },
+    "source_channels": 1,
+    "source_sample_rate": 16000,
+    "state": "ready_for_review",
+    "transcribe_ms": "<ms>"
+  }
+]
+
+GET /api/recordings/<id1>/audio -> 200
+<352044 bytes of audio/wav>
+
+PUT /api/recordings/<id1>/verbatim -> 200
+{
+  "ok": true
+}
+
+GET /api/corrections -> 200
+[
+  {
+    "corrected": "servere",
+    "count": 1,
+    "created_at": "<time>",
+    "language": "no",
+    "last_seen": "<time>",
+    "recognized": "arbeidere"
+  }
+]
+
+PUT /api/recordings/<id1>/editorial -> 200
+{
+  "ok": true
+}
+
+POST /api/glossary -> 200
+{
+  "ok": true
+}
+
+POST /api/glossary -> 409
+{
+  "error": "glossary term is empty"
+}
+
+GET /api/glossary -> 200
+[
+  {
+    "added_at": "<time>",
+    "aliases": [
+      "tokyo"
+    ],
+    "canonical": "Tokio"
+  }
+]
+
+POST /api/glossary/remove -> 200
+{
+  "ok": true
+}
+
+GET /api/markers -> 200
+[
+  "so what i want you to do",
+  "here's what i want",
+  "the actual point is",
+  "my request is",
+  "så det jeg vil at du skal gjøre",
+  "det jeg vil at du skal gjøre",
+  "det jeg egentlig vil",
+  "det jeg vil ha er",
+  "poenget er",
+  "så det eg vil at du skal gjere",
+  "det eg vil at du skal gjere",
+  "det eg eigentleg vil",
+  "det eg vil ha er"
+]
+
+PUT /api/markers -> 200
+{
+  "ok": true
+}
+
+GET /api/markers -> 200
+[
+  "so what I want you to do",
+  "så det jeg vil"
+]
+
+POST /api/structure -> 200
+{
+  "found": true,
+  "structured": {
+    "context": "Litt kontekst her.",
+    "draft": "# Context (spoken thinking — loose, non-binding)\nLitt kontekst her.\n\n# Request (authoritative)\nSå det jeg vil er at du tester dette.",
+    "marker": "så det jeg vil",
+    "request": "Så det jeg vil er at du tester dette."
+  }
+}
+
+POST /api/structure -> 200
+{
+  "found": false
+}
+
+POST /api/recordings/<id1>/compare -> 200
+{
+  "queued": [
+    "large-v3"
+  ]
+}
+
+# compared
+GET /api/recordings/<id1> -> 200
+{
+  "alternates": [
+    {
+      "avg_prob": 0.70206887,
+      "created_at": "<time>",
+      "error": null,
+      "language": "no",
+      "model_id": "large-v3",
+      "text": "Vi bør kanskje bruke Tokio som async-runtime. Jeg er ikke sikker på at vi trenger mer enn 15 arbeidere innen mars. planen planen planen planen Teksting av Nicolai Winther",
+      "transcribe_ms": "<ms>"
+    }
+  ],
+  "compare_pending": [],
+  "editorial": "Kort versjon.",
+  "meta": {
+    "approval": null,
+    "created_at": "<time>",
+    "device_name": "import: jfk.wav",
+    "engine": {
+      "engine_version": "0",
+      "flags": [
+        "deterministic"
+      ],
+      "language": "no",
+      "model": "nb-large",
+      "model_id": "nb-large",
+      "model_sha256": null,
+      "name": "fake"
+    },
+    "failure_reason": null,
+    "flags": [
+      {
+        "char_end": 0,
+        "char_start": 0,
+        "kind": "wrong_language",
+        "note": "this sounds like English (97 %, heard by large-v3) but was transcribed as Norsk (bokmål) — the text may be a translation; re-transcribe as English?",
+        "replacement": "en",
+        "segment_index": null,
+        "snippet": ""
+      },
+      {
+        "char_end": 142,
+        "char_start": 115,
+        "kind": "low_confidence",
+        "note": "low confidence (avg_prob=0.41)",
+        "replacement": null,
+        "segment_index": 2,
+        "snippet": "planen planen planen planen"
+      },
+      {
+        "char_end": 26,
+        "char_start": 21,
+        "kind": "glossary_term",
+        "note": "glossary term — check spelling/case",
+        "replacement": null,
+        "segment_index": 0,
+        "snippet": "Tokio"
+      },
+      {
+        "char_end": 57,
+        "char_start": 53,
+        "kind": "negation",
+        "note": "negation — a dropped 'not' reverses meaning",
+        "replacement": null,
+        "segment_index": 1,
+        "snippet": "ikke"
+      },
+      {
+        "char_end": 92,
+        "char_start": 90,
+        "kind": "number",
+        "note": "number — verify (e.g. 15 vs 50)",
+        "replacement": null,
+        "segment_index": 1,
+        "snippet": "15"
+      },
+      {
+        "char_end": 114,
+        "char_start": 109,
+        "kind": "date",
+        "note": "date/time — verify",
+        "replacement": null,
+        "segment_index": 1,
+        "snippet": "mars."
+      },
+      {
+        "char_end": 142,
+        "char_start": 115,
+        "kind": "repetition",
+        "note": "repeated word — possible recognition loop",
+        "replacement": null,
+        "segment_index": 2,
+        "snippet": "planen ×4"
+      }
+    ],
+    "has_editorial": true,
+    "has_verbatim": true,
+    "id": "<id1>",
+    "language": "no",
+    "learned": [
+      {
+        "corrected": "servere",
+        "recognized": "arbeidere"
+      }
+    ],
+    "quality": {
+      "clipped": false,
+      "clipping_ratio": 0.0,
+      "duration_ms": 11000,
+      "near_silent": false,
+      "peak": 0.7827082,
+      "rms": 0.14208521,
+      "speech_level": 0.27027452,
+      "speech_ratio": 0.66
+    },
+    "source_channels": 1,
+    "source_sample_rate": 16000,
+    "state": "ready_for_review",
+    "transcribe_ms": "<ms>"
+  },
+  "raw_text": "Vi bør kanskje bruke Tokio som async-runtime. Jeg er ikke sikker på at vi trenger mer enn 15 arbeidere innen mars. planen planen planen planen Teksting av Nicolai Winther",
+  "segments": [
+    {
+      "avg_prob": 0.94,
+      "index": 0,
+      "no_speech_prob": 0.0,
+      "t0_ms": 0,
+      "t1_ms": 3200,
+      "text": " Vi bør kanskje bruke Tokio som async-runtime.",
+      "tokens": [
+        {
+          "prob": 0.94,
+          "text": " Vi"
+        },
+        {
+          "prob": 0.94,
+          "text": " bør"
+        },
+        {
+          "prob": 0.94,
+          "text": " kanskje"
+        },
+        {
+          "prob": 0.94,
+          "text": " bruke"
+        },
+        {
+          "prob": 0.94,
+          "text": " Tokio"
+        },
+        {
+          "prob": 0.94,
+          "text": " som"
+        },
+        {
+          "prob": 0.94,
+          "text": " async-runtime."
+        }
+      ]
+    },
+    {
+      "avg_prob": 0.71,
+      "index": 1,
+      "no_speech_prob": 0.0,
+      "t0_ms": 3200,
+      "t1_ms": 7000,
+      "text": " Jeg er ikke sikker på at vi trenger mer enn 15 arbeidere innen mars.",
+      "tokens": [
+        {
+          "prob": 0.71,
+          "text": " Jeg"
+        },
+        {
+          "prob": 0.71,
+          "text": " er"
+        },
+        {
+          "prob": 0.71,
+          "text": " ikke"
+        },
+        {
+          "prob": 0.71,
+          "text": " sikker"
+        },
+        {
+          "prob": 0.71,
+          "text": " på"
+        },
+        {
+          "prob": 0.71,
+          "text": " at"
+        },
+        {
+          "prob": 0.71,
+          "text": " vi"
+        },
+        {
+          "prob": 0.71,
+          "text": " trenger"
+        },
+        {
+          "prob": 0.71,
+          "text": " mer"
+        },
+        {
+          "prob": 0.71,
+          "text": " enn"
+        },
+        {
+          "prob": 0.71,
+          "text": " 15"
+        },
+        {
+          "prob": 0.71,
+          "text": " arbeidere"
+        },
+        {
+          "prob": 0.71,
+          "text": " innen"
+        },
+        {
+          "prob": 0.71,
+          "text": " mars."
+        }
+      ]
+    },
+    {
+      "avg_prob": 0.41,
+      "index": 2,
+      "no_speech_prob": 0.0,
+      "t0_ms": 7000,
+      "t1_ms": 8600,
+      "text": " planen planen planen planen",
+      "tokens": [
+        {
+          "prob": 0.41,
+          "text": " planen"
+        },
+        {
+          "prob": 0.41,
+          "text": " planen"
+        },
+        {
+          "prob": 0.41,
+          "text": " planen"
+        },
+        {
+          "prob": 0.41,
+          "text": " planen"
+        }
+      ]
+    },
+    {
+      "avg_prob": 0.55,
+      "index": 3,
+      "no_speech_prob": 0.0,
+      "t0_ms": 8600,
+      "t1_ms": 11000,
+      "text": " Teksting av Nicolai Winther",
+      "tokens": [
+        {
+          "prob": 0.55,
+          "text": " Teksting"
+        },
+        {
+          "prob": 0.55,
+          "text": " av"
+        },
+        {
+          "prob": 0.55,
+          "text": " Nicolai"
+        },
+        {
+          "prob": 0.55,
+          "text": " Winther"
+        }
+      ]
+    }
+  ],
+  "verbatim": "Vi bør kanskje bruke Tokio som async-runtime. Jeg er ikke sikker på at vi trenger mer enn 15 servere innen mars. planen planen planen planen Teksting av Nicolai Winther"
+}
+
+POST /api/recordings/<id1>/retry -> 409
+{
+  "error": "recording is not in a failed state"
+}
+
+POST /api/recordings/<id1>/retranscribe -> 200
+{
+  "ok": true
+}
+
+# re-transcribed
+GET /api/recordings/<id1> -> 200
+{
+  "alternates": [],
+  "compare_pending": [],
+  "editorial": null,
+  "meta": {
+    "approval": null,
+    "created_at": "<time>",
+    "device_name": "import: jfk.wav",
+    "engine": {
+      "engine_version": "0",
+      "flags": [
+        "deterministic"
+      ],
+      "language": "en",
+      "model": "large-v3",
+      "model_id": "large-v3",
+      "model_sha256": null,
+      "name": "fake"
+    },
+    "failure_reason": null,
+    "flags": [
+      {
+        "char_end": 125,
+        "char_start": 105,
+        "kind": "low_confidence",
+        "note": "low confidence (avg_prob=0.41)",
+        "replacement": null,
+        "segment_index": 2,
+        "snippet": "the the the the plan"
+      },
+      {
+        "char_end": 28,
+        "char_start": 23,
+        "kind": "glossary_term",
+        "note": "glossary term — check spelling/case",
+        "replacement": null,
+        "segment_index": 0,
+        "snippet": "Tokio"
+      },
+      {
+        "char_end": 60,
+        "char_start": 57,
+        "kind": "negation",
+        "note": "negation — a dropped 'not' reverses meaning",
+        "replacement": null,
+        "segment_index": 1,
+        "snippet": "not"
+      },
+      {
+        "char_end": 86,
+        "char_start": 84,
+        "kind": "number",
+        "note": "number — verify (e.g. 15 vs 50)",
+        "replacement": null,
+        "segment_index": 1,
+        "snippet": "15"
+      },
+      {
+        "char_end": 104,
+        "char_start": 98,
+        "kind": "date",
+        "note": "date/time — verify",
+        "replacement": null,
+        "segment_index": 1,
+        "snippet": "March."
+      },
+      {
+        "char_end": 120,
+        "char_start": 105,
+        "kind": "repetition",
+        "note": "repeated word — possible recognition loop",
+        "replacement": null,
+        "segment_index": 2,
+        "snippet": "the ×4"
+      }
+    ],
+    "has_editorial": false,
+    "has_verbatim": false,
+    "id": "<id1>",
+    "language": "en",
+    "learned": [],
+    "quality": {
+      "clipped": false,
+      "clipping_ratio": 0.0,
+      "duration_ms": 11000,
+      "near_silent": false,
+      "peak": 0.7827082,
+      "rms": 0.14208521,
+      "speech_level": 0.27027452,
+      "speech_ratio": 0.66
+    },
+    "source_channels": 1,
+    "source_sample_rate": 16000,
+    "state": "ready_for_review",
+    "transcribe_ms": "<ms>"
+  },
+  "raw_text": "We should possibly use Tokio for the async runtime. I am not sure we need more than 15 workers by March. the the the the plan Thank you.",
+  "segments": [
+    {
+      "avg_prob": 0.94,
+      "index": 0,
+      "no_speech_prob": 0.0,
+      "t0_ms": 0,
+      "t1_ms": 3200,
+      "text": " We should possibly use Tokio for the async runtime.",
+      "tokens": [
+        {
+          "prob": 0.94,
+          "text": " We"
+        },
+        {
+          "prob": 0.94,
+          "text": " should"
+        },
+        {
+          "prob": 0.94,
+          "text": " possibly"
+        },
+        {
+          "prob": 0.94,
+          "text": " use"
+        },
+        {
+          "prob": 0.94,
+          "text": " Tokio"
+        },
+        {
+          "prob": 0.94,
+          "text": " for"
+        },
+        {
+          "prob": 0.94,
+          "text": " the"
+        },
+        {
+          "prob": 0.94,
+          "text": " async"
+        },
+        {
+          "prob": 0.94,
+          "text": " runtime."
+        }
+      ]
+    },
+    {
+      "avg_prob": 0.71,
+      "index": 1,
+      "no_speech_prob": 0.0,
+      "t0_ms": 3200,
+      "t1_ms": 7000,
+      "text": " I am not sure we need more than 15 workers by March.",
+      "tokens": [
+        {
+          "prob": 0.71,
+          "text": " I"
+        },
+        {
+          "prob": 0.71,
+          "text": " am"
+        },
+        {
+          "prob": 0.71,
+          "text": " not"
+        },
+        {
+          "prob": 0.71,
+          "text": " sure"
+        },
+        {
+          "prob": 0.71,
+          "text": " we"
+        },
+        {
+          "prob": 0.71,
+          "text": " need"
+        },
+        {
+          "prob": 0.71,
+          "text": " more"
+        },
+        {
+          "prob": 0.71,
+          "text": " than"
+        },
+        {
+          "prob": 0.71,
+          "text": " 15"
+        },
+        {
+          "prob": 0.71,
+          "text": " workers"
+        },
+        {
+          "prob": 0.71,
+          "text": " by"
+        },
+        {
+          "prob": 0.71,
+          "text": " March."
+        }
+      ]
+    },
+    {
+      "avg_prob": 0.41,
+      "index": 2,
+      "no_speech_prob": 0.0,
+      "t0_ms": 7000,
+      "t1_ms": 8600,
+      "text": " the the the the plan",
+      "tokens": [
+        {
+          "prob": 0.41,
+          "text": " the"
+        },
+        {
+          "prob": 0.41,
+          "text": " the"
+        },
+        {
+          "prob": 0.41,
+          "text": " the"
+        },
+        {
+          "prob": 0.41,
+          "text": " the"
+        },
+        {
+          "prob": 0.41,
+          "text": " plan"
+        }
+      ]
+    },
+    {
+      "avg_prob": 0.55,
+      "index": 3,
+      "no_speech_prob": 0.0,
+      "t0_ms": 8600,
+      "t1_ms": 11000,
+      "text": " Thank you.",
+      "tokens": [
+        {
+          "prob": 0.55,
+          "text": " Thank"
+        },
+        {
+          "prob": 0.55,
+          "text": " you."
+        }
+      ]
+    }
+  ],
+  "verbatim": null
+}
+
+GET /api/corrections -> 200
+[]
+
+POST /api/recordings/<id1>/approve -> 200
+{
+  "copied": false,
+  "file": "<path>"
+}
+
+GET /api/recordings/<id1> -> 200
+{
+  "alternates": [],
+  "compare_pending": [],
+  "editorial": null,
+  "meta": {
+    "approval": {
+      "approved_at": "<time>",
+      "file": "<path>",
+      "source_layer": "verbatim",
+      "text": "Final text."
+    },
+    "created_at": "<time>",
+    "device_name": "import: jfk.wav",
+    "engine": {
+      "engine_version": "0",
+      "flags": [
+        "deterministic"
+      ],
+      "language": "en",
+      "model": "large-v3",
+      "model_id": "large-v3",
+      "model_sha256": null,
+      "name": "fake"
+    },
+    "failure_reason": null,
+    "flags": [
+      {
+        "char_end": 125,
+        "char_start": 105,
+        "kind": "low_confidence",
+        "note": "low confidence (avg_prob=0.41)",
+        "replacement": null,
+        "segment_index": 2,
+        "snippet": "the the the the plan"
+      },
+      {
+        "char_end": 28,
+        "char_start": 23,
+        "kind": "glossary_term",
+        "note": "glossary term — check spelling/case",
+        "replacement": null,
+        "segment_index": 0,
+        "snippet": "Tokio"
+      },
+      {
+        "char_end": 60,
+        "char_start": 57,
+        "kind": "negation",
+        "note": "negation — a dropped 'not' reverses meaning",
+        "replacement": null,
+        "segment_index": 1,
+        "snippet": "not"
+      },
+      {
+        "char_end": 86,
+        "char_start": 84,
+        "kind": "number",
+        "note": "number — verify (e.g. 15 vs 50)",
+        "replacement": null,
+        "segment_index": 1,
+        "snippet": "15"
+      },
+      {
+        "char_end": 104,
+        "char_start": 98,
+        "kind": "date",
+        "note": "date/time — verify",
+        "replacement": null,
+        "segment_index": 1,
+        "snippet": "March."
+      },
+      {
+        "char_end": 120,
+        "char_start": 105,
+        "kind": "repetition",
+        "note": "repeated word — possible recognition loop",
+        "replacement": null,
+        "segment_index": 2,
+        "snippet": "the ×4"
+      }
+    ],
+    "has_editorial": false,
+    "has_verbatim": false,
+    "id": "<id1>",
+    "language": "en",
+    "learned": [],
+    "quality": {
+      "clipped": false,
+      "clipping_ratio": 0.0,
+      "duration_ms": 11000,
+      "near_silent": false,
+      "peak": 0.7827082,
+      "rms": 0.14208521,
+      "speech_level": 0.27027452,
+      "speech_ratio": 0.66
+    },
+    "source_channels": 1,
+    "source_sample_rate": 16000,
+    "state": "approved",
+    "transcribe_ms": "<ms>"
+  },
+  "raw_text": "We should possibly use Tokio for the async runtime. I am not sure we need more than 15 workers by March. the the the the plan Thank you.",
+  "segments": [
+    {
+      "avg_prob": 0.94,
+      "index": 0,
+      "no_speech_prob": 0.0,
+      "t0_ms": 0,
+      "t1_ms": 3200,
+      "text": " We should possibly use Tokio for the async runtime.",
+      "tokens": [
+        {
+          "prob": 0.94,
+          "text": " We"
+        },
+        {
+          "prob": 0.94,
+          "text": " should"
+        },
+        {
+          "prob": 0.94,
+          "text": " possibly"
+        },
+        {
+          "prob": 0.94,
+          "text": " use"
+        },
+        {
+          "prob": 0.94,
+          "text": " Tokio"
+        },
+        {
+          "prob": 0.94,
+          "text": " for"
+        },
+        {
+          "prob": 0.94,
+          "text": " the"
+        },
+        {
+          "prob": 0.94,
+          "text": " async"
+        },
+        {
+          "prob": 0.94,
+          "text": " runtime."
+        }
+      ]
+    },
+    {
+      "avg_prob": 0.71,
+      "index": 1,
+      "no_speech_prob": 0.0,
+      "t0_ms": 3200,
+      "t1_ms": 7000,
+      "text": " I am not sure we need more than 15 workers by March.",
+      "tokens": [
+        {
+          "prob": 0.71,
+          "text": " I"
+        },
+        {
+          "prob": 0.71,
+          "text": " am"
+        },
+        {
+          "prob": 0.71,
+          "text": " not"
+        },
+        {
+          "prob": 0.71,
+          "text": " sure"
+        },
+        {
+          "prob": 0.71,
+          "text": " we"
+        },
+        {
+          "prob": 0.71,
+          "text": " need"
+        },
+        {
+          "prob": 0.71,
+          "text": " more"
+        },
+        {
+          "prob": 0.71,
+          "text": " than"
+        },
+        {
+          "prob": 0.71,
+          "text": " 15"
+        },
+        {
+          "prob": 0.71,
+          "text": " workers"
+        },
+        {
+          "prob": 0.71,
+          "text": " by"
+        },
+        {
+          "prob": 0.71,
+          "text": " March."
+        }
+      ]
+    },
+    {
+      "avg_prob": 0.41,
+      "index": 2,
+      "no_speech_prob": 0.0,
+      "t0_ms": 7000,
+      "t1_ms": 8600,
+      "text": " the the the the plan",
+      "tokens": [
+        {
+          "prob": 0.41,
+          "text": " the"
+        },
+        {
+          "prob": 0.41,
+          "text": " the"
+        },
+        {
+          "prob": 0.41,
+          "text": " the"
+        },
+        {
+          "prob": 0.41,
+          "text": " the"
+        },
+        {
+          "prob": 0.41,
+          "text": " plan"
+        }
+      ]
+    },
+    {
+      "avg_prob": 0.55,
+      "index": 3,
+      "no_speech_prob": 0.0,
+      "t0_ms": 8600,
+      "t1_ms": 11000,
+      "text": " Thank you.",
+      "tokens": [
+        {
+          "prob": 0.55,
+          "text": " Thank"
+        },
+        {
+          "prob": 0.55,
+          "text": " you."
+        }
+      ]
+    }
+  ],
+  "verbatim": null
+}
+
+POST /api/engines/nb-large/unload -> 200
+{
+  "ok": false
+}
+
+POST /api/engines/nope/unload -> 404
+{
+  "error": "not found"
+}
+
+POST /api/engines/nope/load -> 404
+{
+  "error": "not found"
+}
+
+GET /api/recordings/<id2> -> 404
+{
+  "error": "not found"
+}
+
+POST /api/recordings/<id2>/compare -> 404
+{
+  "error": "not found"
+}
+
+DELETE /api/recordings/<id1>/audio -> 200
+{
+  "ok": true
+}
+
+GET /api/recordings/<id1>/audio -> 404
+{
+  "error": "not found"
+}
+
+POST /api/recordings/<id1>/compare -> 409
+{
+  "error": "the audio was deleted; there is nothing to compare"
+}
+
+POST /api/recordings/<id1>/retranscribe -> 409
+{
+  "error": "the audio was deleted; it cannot be transcribed again"
+}
+
+DELETE /api/recordings/<id1> -> 200
+{
+  "ok": true
+}
+
+GET /api/recordings -> 200
+[]
+
