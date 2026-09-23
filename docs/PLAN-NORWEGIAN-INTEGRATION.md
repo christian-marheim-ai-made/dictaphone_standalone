@@ -1,8 +1,9 @@
 # Dictaphone — program plan: Norwegian + personalisation + integration-ready
 
-PROVENANCE: AGENT-DERIVED over the owner's brief of 2026-09-23 · STATUS: **PROPOSAL** (awaiting the
-SI rulings in §7; everything else is the agent's deep-tech default) · amends `PLAN.md` D6, D7, D19
-when ratified · companion to `PLAN.md` §18 (the measured state this plan starts from).
+PROVENANCE: AGENT-DERIVED over the owner's brief of 2026-09-23 · STATUS: **RULED 2026-09-23**
+(SI-1…SI-5 by the owner, verbatim in §10; SI-6…SI-8 on their defaults; everything else is the
+agent's deep-tech call, ledgered in §11) · amends `PLAN.md` D6, D7, D19 · companion to `PLAN.md` §18
+(the measured state this plan starts from).
 
 ---
 
@@ -175,19 +176,23 @@ resident path is **4.7× faster on short utterances** and gives three hardening 
 
 Order: **S0 → S1 → S3 → S2 → S4 → S5**; S0 can start the moment SI-3 (downloads) is ruled and the
 owner has 20 minutes for the corpus. S1 needs nothing and is buildable now.
+*Amended 2026-09-23 by L1 (§11): S4a (pure workspace move) → S1 → S1b → S0 → S3 → S2 + compare → S5
+→ S4b (facade).*
 
 ## 6. Serious-issues register (route: owner unless stated; defaults apply if unruled)
 
-| SI | Issue + evidence | Recommended resolution / default | Blocks |
-|---|---|---|---|
-| SI-1 | Written target form: Bokmål or Nynorsk? NB-Whisper does both (`no` / `nn`), the reference transcripts and the pack must pick one | **Default Bokmål** (`no`); Nynorsk as a later toggle | S0 corpus references, S1 pack |
-| SI-2 | Dialect region matters for the pack (Trøndersk `itj`, western `ikkje`, `ei` as negation) and for what the bench should stress | Owner names the region in one word; default = include all common negation forms except `ei` | S1 tuning |
-| SI-3 | Downloads are owner-gated (PLAN §13): NB-Whisper large `ggml-model.bin` (~3.1 GB) and `ggml-model-q5_0.bin` (~1 GB), NB-Whisper medium (~1.5 GB); optional large-v3-turbo (1.6 GB). C: has 27 GB free; `models/` is git-ignored and DVC-carried | Owner says which; default = NB-Whisper large + medium (≈4.6 GB) | S0 |
-| SI-4 | GPU residency vs the "one model on the GPU" machine rule: two servers (~7 GB) / one server + `/load` swap (~2.8 s per toggle) / one bilingual model | Default = one server + swap until S0 shows NB-Whisper's English is close enough for one model | S2, S3 |
-| SI-5 | First integration mode: HTTP API (exists) / Rust lib facade / global hotkey + paste | Default = lib facade (S4) with HTTP kept; hotkey client after | S4, S6 |
-| SI-6 | Which NB-Whisper variant feeds the immutable RAW layer: standard (clean, punctuated) or the literal lower-cased one (keeps fillers) | Default = standard; the tool's Verbatim layer is for *mishearings*, not for reinstating fillers | S0 |
-| SI-7 | Privacy of the Norwegian own-voice corpus: `benchmark/` is git-ignored; the English 71 s fixture *is* committed | Default = corpus stays out of git; if a Norwegian fixture is ever committed it is the owner's explicit call, like the English one | S0 |
-| SI-8 | Engine version pinning: the adapter hard-codes `v1.9.1-cli`; the resident server adds a second binary to pin | Agent: stamp the version from `--version` output at startup (S3) | — |
+| SI | Issue + evidence | Recommended resolution / default | Blocks | Status 2026-09-23 |
+|---|---|---|---|---|
+| SI-1 | Written target form: Bokmål or Nynorsk? NB-Whisper does both (`no` / `nn`), the reference transcripts and the pack must pick one | **Default Bokmål** (`no`); Nynorsk as a later toggle | S0 corpus references, S1 pack | **RULED — both** (§10): Bokmål is the written default, Nynorsk is a first-class toggle now, not deferred |
+| SI-2 | Dialect region matters for the pack (Trøndersk `itj`, western `ikkje`, `ei` as negation) and for what the bench should stress | Owner names the region in one word; default = include all common negation forms except `ei` | S1 tuning | **RULED — Bergensk** (§10) |
+| SI-3 | Downloads are owner-gated (PLAN §13): NB-Whisper large `ggml-model.bin` (~3.1 GB) and `ggml-model-q5_0.bin` (~1 GB), NB-Whisper medium (~1.5 GB); optional large-v3-turbo (1.6 GB). C: has 27 GB free; `models/` is git-ignored and DVC-carried | Owner says which; default = NB-Whisper large + medium (≈4.6 GB) | S0 | **RULED — approved, to D:** → `D:\dictaphone\models` (§10) |
+| SI-4 | GPU residency vs the "one model on the GPU" machine rule: two servers (~7 GB) / one server + `/load` swap (~2.8 s per toggle) / one bilingual model | Default = one server + swap until S0 shows NB-Whisper's English is close enough for one model | S2, S3 | **RULED — two or more residents, for comparison, if the card has room** (§10); conflicts with the standing one-model rule → scoped + guarded, see §10 |
+| SI-5 | First integration mode: HTTP API (exists) / Rust lib facade / global hotkey + paste | Default = lib facade (S4) with HTTP kept; hotkey client after | S4, S6 | **RULED — approved** (lib facade first) |
+| SI-6 | Which NB-Whisper variant feeds the immutable RAW layer: standard (clean, punctuated) or the literal lower-cased one (keeps fillers) | Default = standard; the tool's Verbatim layer is for *mishearings*, not for reinstating fillers | S0 | DEFAULT applied (standard) |
+| SI-7 | Privacy of the Norwegian own-voice corpus: `benchmark/` is git-ignored; the English 71 s fixture *is* committed | Default = corpus stays out of git; if a Norwegian fixture is ever committed it is the owner's explicit call, like the English one | S0 | DEFAULT applied (out of git) |
+| SI-8 | Engine version pinning: the adapter hard-codes `v1.9.1-cli`; the resident server adds a second binary to pin | Agent: stamp the version from `--version` output at startup (S3) | — | agent-owned, done in S3 |
+| SI-9 | *(new, launch audit §11)* The silence proxy flags real speech: on the laptop mic **14 of 15** real-speech segments across the three recordings carry "possible non-speech", because it compares against a fixed RMS of 0.03 the quiet mic never reached | Calibrate relative to the recording's own speech level; pin it with the committed 71 s fixture (red before, green after) | trust in the review queue | agent-owned: fix as slice S1b |
+| SI-10 | *(new, launch audit §11)* The bench counts "fifteen" vs "15" as a word error and never scores number words as numbers, so a model that writes digits looks worse than one that spells out | Normalize number words (en + no + nn) and hyphenated compounds on both sides before scoring | a fair S0 | agent-owned: fix in S0 |
 
 ## 7. Seams (named so later work attaches instead of redesigning)
 
@@ -206,7 +211,8 @@ owner has 20 minutes for the corpus. S1 needs nothing and is buildable now.
 - **Fine-tuning NB-Whisper on the owner's voice** — trigger: after S0–S3, the owner's-corpus WER is
   still above the target the owner sets (suggested: ≤ 5 % on read Bokmål, ≤ 10 % on free dictation)
   *and* ≥ 2 h of raw→verbatim pairs exist.
-- **Nynorsk output** — trigger: owner asks; it is `-l nn` plus a pack.
+- **Nynorsk output** — trigger: owner asks; it is `-l nn` plus a pack. *Fired 2026-09-23 (SI-1
+  "Both") — now part of S1.*
 - **Streaming/partial results** — still a non-goal (PLAN §3); the resident engine's 0.7 s warm turn-
   around is the batch answer to "it feels slow".
 - **Game integration** — trigger: the game has a use for voice; attaches to the facade.
@@ -219,3 +225,74 @@ WER table (NB AI-Lab paper via search); parakeet/canary language lists (model ca
 1.9.1 (`--version`). RECALL (unverified, flagged in place): the wav2vec2 and SeamlessM4T remarks; the
 exact spelling set of Norwegian hallucination phrases beyond the Nicolai Winther credit; VRAM per
 resident model (~3.5 GB, to be measured in S3).
+
+## 10. Rulings (owner, 2026-09-23, verbatim) and what each changes
+
+| SI | Owner's words | What changes | What survives |
+|---|---|---|---|
+| SI-1 | "Both, i write bokmål but speak more like nynorsk" | `nn` becomes a first-class output language beside `no` — the toggle is **EN / NO / NN**; the Norwegian word lists carry Nynorsk and western spoken spellings as well (`ikkje`, `inga`, `utan`, `korkje`, `måndag`, `tysdag`, `laurdag`, `sundag` …), because NN mode writes them and dialect forms can leak into Bokmål output; the bench scores ONE recording session against TWO reference sets (`<clip>.txt` Bokmål, `<clip>.nn.txt` Nynorsk); §8's "Nynorsk output — trigger: owner asks" has fired | Bokmål (`no`) stays the Norwegian default — it is what gets written |
+| SI-2 | "Bergensk" | The dialect under test is the Bergen city dialect. Traits that matter (RECALL — the owner's own recordings are the test): negation `ikkje`, `eg` for jeg, `ka`/`kem`/`kor` for hva/hvem/hvor, only two grammatical genders (`boken`, not `boka`), uvular r. So `ikkje` is a first-class negation, the default markers include what NB-Whisper writes for a Bergensk speaker in BOTH output modes, and the prompt set gains a Bergen place-name line | Trøndersk `itj` stays in the list — over-flagging is fine |
+| SI-3 | "Approved, download to D" | Models live in `D:\dictaphone\models` (the project's own, previously empty, D: folder), renamed `nb-whisper-large.bin` / `nb-whisper-medium.bin` so the engine's model name is unambiguous (both repos call the file `ggml-model.bin`), each with a `.provenance.json` sidecar in the `D:\CodingModels` format, pinned to repo revisions `8c6249fd…` (large) and `0ed074d5…` (medium), sha256-verified against the upstream LFS oid | `models/ggml-large-v3.bin` stays where it is on C: (moving it would free 3.1 GB there; not asked) |
+| SI-4 | "Two or more residents so we can compare them as well, assuming we have room on gpu" | S3 keeps several models resident (one `whisper-server` per model), and **compare** is added: re-transcribe a recording with the other models and show the texts side by side — read-only alternates that never replace RAW and never feed learning | see the conflict note below |
+| SI-5 | "Approoved" | Rust library facade first (S4); the HTTP API stays; the hotkey client comes after | — |
+
+**Conflict surfaced — SI-4 against two standing machine rules.** The card is governed by "only ONE
+model on the GPU at a time, always, never more" (owner, 2026-09-19) and "from now on you need to ask
+for the gpu, i will be using it" (owner, 2026-09-23). SI-4 is newer and specific, so for the
+dictaphone's own whisper residents it wins — inside guards that make "assuming we have room on gpu"
+mechanical instead of hopeful:
+
+1. **VRAM guard.** Residents start in priority order only while free VRAM minus the model's
+   estimate stays above a reserve (default 2048 MB, `DICTAPHONE_VRAM_RESERVE_MB`). What does not
+   fit stays cold (CLI on demand) and the status says so. An unreadable card counts as no room.
+2. **Idle unload.** A resident that has not transcribed for `DICTAPHONE_RESIDENT_IDLE_MINS`
+   (default 20) is stopped and reloads on next use (≈3 s), so an idle dictaphone does not squat VRAM.
+3. **Visible footprint.** `/api/status` lists every resident with model, pid, port, state and
+   estimated MB; the page shows them and can unload one.
+4. **Dies with the app.** Residents run inside a Windows Job Object with kill-on-close, so a crashed
+   dictaphone cannot orphan 3 GB processes on the card.
+5. **Ask-first still binds the agent.** Nothing of the agent's runs on the card without the owner's
+   go; the CPU-only engine (`tools/make-cpu-engine.ps1`) is how verification stays off it.
+
+The owner confirms this scoping with one yes/no in the 2026-09-23 report.
+
+## 11. Launch audit (2026-09-23, before any slice) and agent ledger
+
+Every assertion the slices lean on, re-measured on the tree and the shipped binaries first:
+
+| Plan assertion | Measured | Outcome |
+|---|---|---|
+| Suite baseline 43 + 1 ignored | `cargo test` → 43 passed, 1 ignored | holds |
+| whisper-server accepts the hardening flags | v1.9.1 source (`examples/server/server.cpp` at tag `v1.9.1`): EVERY hardening parameter is also a per-request form field (`language`, `prompt`, `beam_size`, `best_of`, `entropy_thold`, `logprob_thold`, `no_speech_thold`, `temperature`, `temperature_inc`, `max_context`, `suppress_nst`, `vad` …), and each request starts from the server defaults (`params = default_params`) | holds, and better: one hardening list can drive both CLI arguments and request fields |
+| Readiness via `GET /health` | exists; 200 `{"status":"ok"}` when ready, 503 while loading; the port is bound only after the model loads | holds |
+| verbose_json word probabilities | `words[]` entries are TOKENS (merged only across a split UTF-8 sequence) and `probability` = token `p`, the same calibration as the CLI's token `p`; `no_speech_prob` is the model's own; `avg_logprob` per segment | holds — confidence stays comparable across both paths |
+| *(not in the plan)* segmentation | the server forces `max_len = 60` characters when `max_len` is 0; the CLI does not | stale-but-survives: requests send `split_on_word=true` and keep the 60-character segments (finer playback and confidence) |
+| *(not in the plan)* language probabilities | computed only when `no_language_probabilities` is false, for one extra encoder pass | S5 asks for them; nothing else does |
+| *(not in the plan)* server defaults differ from the CLI | server: `beam_size -1` (greedy), `best_of 2`, `suppress_nst false`, `max_context -1` with `no_context true` | every request sends the CLI's values explicitly |
+| NB-Whisper large is large-v3-based | card text "Trained from model: openai/whisper-large-v3", card metadata `openai/whisper-large`; the GGML file is exactly as large as `ggml-large-v3.bin` (3 095 033 483 bytes), which fits the large-v3 shape (128 mel bins, 51 866-token vocab) | holds on size; `n_mels` confirmed at first load |
+| NB models run in whisper.cpp 1.9.1 | checked on the CPU-only engine once the downloads land | pending |
+| Silence proxy is fit for purpose | 14 of 15 real-speech segments flagged as non-speech on the laptop mic | FALSE → SI-9 |
+| Bench scores fairly across models | number words never count as numbers; "fifteen" vs "15" is a WER error | FALSE → SI-10 |
+
+Agent decisions (deep-tech, ledgered, reversible):
+
+- **L1 — slice order.** S4 splits in two. **S4a** is a pure move into a Cargo workspace — a
+  `crates/dictaphone-core` library with no web-server dependency (a compile-enforced boundary, in
+  the spirit of the owner's thin-View ruling) plus the app crate — done **first**, so every new slice
+  lands in the right crate. **S4b** (facade + example) comes **last**, once the API is bilingual and
+  resident-aware. Order: S4a → S1 → S1b (SI-9) → S0 → S3 → S2 + compare → S5 → S4b.
+- **L2 — runtime-free core.** The job runner becomes one worker thread fed by a channel (the single
+  worker IS the one-job-at-a-time guarantee), so the core needs no tokio runtime and embeds in a
+  game loop, a sync CLI or an async app without the nested-runtime panic class. The HTTP app stays
+  async and calls the core from blocking tasks.
+- **L3 — one hardening list.** A single `DecodeParams` renders both the CLI arguments and the
+  server's form fields, and is exactly what `EngineInfo.flags` records — which also closes PLAN §18
+  row 9 (`describe()` can no longer drift from the real run).
+- **L4 — CPU-only engine.** `tools/make-cpu-engine.ps1` derives `bin\whisper-cpu` (no CUDA backend)
+  from the cuBLAS bundle; measured: only `loaded CPU backend … ggml-cpu-cascadelake.dll`, no CUDA
+  initialisation. `DICTAPHONE_DEVICE=cpu` / `run.ps1 -Cpu` select it when the card is busy.
+- **L5 — model identity.** `EngineInfo` gains `model_id`; the model fingerprint reads `sha256` from
+  the `.provenance.json` sidecar when present (else `size:`).
+- **L6 — Bergen line.** `fixtures/bench-prompts-no.txt` gains dual references (`Bokmål || Nynorsk`),
+  a `<silence>` clip (the Nicolai Winther hallucination is exactly a silence failure) and one Bergen
+  place-name line.
