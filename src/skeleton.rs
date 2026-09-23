@@ -1,0 +1,291 @@
+//! Walking-skeleton integration test (PLAN §12, Slice 0): drive the entire pipeline end-to-end with
+//! the fake engine and no microphone — create a recording from a fixture WAV, run the job, reach
+//! `ReadyForReview`, correct the verbatim layer, and approve (which writes the handoff file). Proves
+//! the store, job state machine, flagging, and handoff all fit together before any model exists.
+
+#![cfg(test)]
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use chrono::Utc;
+use uuid::Uuid;
+
+use crate::audio::wav;
+use crate::config::{Config, EngineConfig};
+use crate::engine::fake::FakeTranscriber;
+use crate::engine::Transcriber;
+use crate::jobs::manager::JobManager;
+use crate::jobs::state::JobState;
+use crate::transcript::model::{Layer, RecordingMeta, VerbatimRevision};
+use crate::transcript::store::TranscriptStore;
+
+fn test_config(data_dir: std::path::PathBuf) -> Config {
+    Config {
+        memory_path: data_dir.join("memory.json"),
+        data_dir,
+        bind_addr: "127.0.0.1:0".into(),
+        max_recording_secs: 3600,
+        transcribe_timeout_secs: 60,
+        low_confidence_threshold: 0.55,
+        glossary: vec!["Tokio".into()],
+        language: "en".into(),
+        engine: EngineConfig::Fake,
+    }
+}
+
+async fn wait_for(store: &TranscriptStore, id: Uuid, want: JobState, timeout_ms: u64) -> bool {
+    let mut waited = 0;
+    while waited < timeout_ms {
+        if let Some(m) = store.get_meta(id) {
+            if m.state == want {
+                return true;
+            }
+            if m.state == JobState::Failed {
+                return false;
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        waited += 50;
+    }
+    false
+}
+
+#[tokio::test]
+async fn fake_pipeline_end_to_end() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = test_config(dir.path().to_path_buf());
+    let store = Arc::new(TranscriptStore::open(config.recordings_dir()).unwrap());
+    let transcriber: Arc<dyn Transcriber> = Arc::new(FakeTranscriber);
+    let memory =
+        Arc::new(crate::memory::MemoryStore::open(config.data_dir.join("memory.json")).unwrap());
+    let jobs = JobManager::new(store.clone(), transcriber, config.clone(), memory);
+
+    // Stand in for capture: a recording with a fixture WAV on disk.
+    let id = Uuid::new_v4();
+    let mut meta = RecordingMeta::new(id, "test-device".into(), 16_000, 1);
+    meta.state = JobState::Recorded;
+    store.save_meta(&meta).unwrap();
+    let samples = vec![0.05f32; 16_000 * 11]; // ~11 s of quiet-but-present audio
+    wav::write_wav_pcm16(&store.audio_path(id), &samples).unwrap();
+
+    // Run the job and wait for the transcript.
+    jobs.enqueue(id);
+    assert!(
+        wait_for(&store, id, JobState::ReadyForReview, 15_000).await,
+        "pipeline did not reach ReadyForReview"
+    );
+
+    let m = store.get_meta(id).unwrap();
+    assert!(m.engine.is_some(), "engine metadata should be stamped on the recording");
+    assert!(!m.flags.is_empty(), "fake transcript should produce review flags");
+    assert!(m.transcribe_ms.is_some());
+    let raw = store.read_raw(id).unwrap().expect("raw transcript persisted");
+    assert!(!raw.text().is_empty(), "raw text should be non-empty");
+
+    // Correct the verbatim layer, then approve → handoff file is written verbatim.
+    let corrected = "We should possibly use Tokio for the async runtime.";
+    store
+        .write_verbatim(id, &VerbatimRevision { text: corrected.into(), updated_at: Utc::now() })
+        .unwrap();
+    let (approval, _copied) =
+        crate::handoff::write_and_copy(&config, id, corrected, Layer::Verbatim).unwrap();
+
+    assert!(std::path::Path::new(&approval.file).exists(), "approved file should exist");
+    assert_eq!(std::fs::read_to_string(&approval.file).unwrap(), corrected);
+    assert_eq!(approval.source_layer, Layer::Verbatim);
+}
+
+#[tokio::test]
+async fn missing_audio_fails_then_retry_recovers() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = test_config(dir.path().to_path_buf());
+    let store = Arc::new(TranscriptStore::open(config.recordings_dir()).unwrap());
+    let transcriber: Arc<dyn Transcriber> = Arc::new(FakeTranscriber);
+    let memory =
+        Arc::new(crate::memory::MemoryStore::open(config.data_dir.join("memory.json")).unwrap());
+    let jobs = JobManager::new(store.clone(), transcriber, config.clone(), memory);
+
+    // A recording with NO audio.wav on disk -> the normalize step fails.
+    let id = Uuid::new_v4();
+    let mut meta = RecordingMeta::new(id, "dev".into(), 16_000, 1);
+    meta.state = JobState::Recorded;
+    store.save_meta(&meta).unwrap();
+
+    jobs.enqueue(id);
+    assert!(wait_for(&store, id, JobState::Failed, 10_000).await, "should fail without audio");
+    assert!(store.get_meta(id).unwrap().failure_reason.is_some(), "a reason should be recorded");
+
+    // Provide audio and retry (Failed -> Recorded -> pipeline).
+    let samples = vec![0.05f32; 16_000 * 3];
+    wav::write_wav_pcm16(&store.audio_path(id), &samples).unwrap();
+    let mut m = store.get_meta(id).unwrap();
+    m.state = JobState::Recorded;
+    m.failure_reason = None;
+    store.save_meta(&m).unwrap();
+
+    jobs.enqueue(id);
+    assert!(
+        wait_for(&store, id, JobState::ReadyForReview, 15_000).await,
+        "retry should reach ReadyForReview"
+    );
+    assert!(store.get_meta(id).unwrap().failure_reason.is_none(), "reason cleared on success");
+}
+
+// --- Real-recording fixture: the owner's actual 71 s think-aloud dictation about trades ---
+// (bad laptop mic, stutters, fillers, and the spoken marker). The WAV is embedded as raw binary so
+// these tests pin the pipeline against real-world input, not synthetic tones.
+
+const TRADES_WAV: &[u8] = include_bytes!("../fixtures/trades_think_aloud.wav");
+const TRADES_TRANSCRIPT: &str = include_str!("../fixtures/trades_think_aloud.txt");
+
+#[test]
+fn trades_fixture_audio_analyzes_as_real_speech() {
+    let dir = tempfile::tempdir().unwrap();
+    let wav_path = dir.path().join("trades.wav");
+    std::fs::write(&wav_path, TRADES_WAV).unwrap();
+
+    let samples = wav::read_wav_16k_mono(&wav_path).expect("fixture WAV must parse");
+    let q = crate::audio::analysis::analyze(&samples);
+
+    // 70.91 s of real speech on the laptop mic: right duration, clearly not silence, no clipping.
+    // Measured reality: speech_ratio ≈ 0.17 — a quiet mic + natural thinking-pauses keep most
+    // 20 ms frames under the energy floor, while still being ~8× above the near_silent gate (0.02).
+    assert!((q.duration_ms - 70_910).abs() <= 100, "duration_ms={}", q.duration_ms);
+    assert!(!q.near_silent, "real dictation must not read as silence (rms={})", q.rms);
+    assert!(q.speech_ratio > 0.1, "speech_ratio={}", q.speech_ratio);
+    assert!(!q.clipped, "clipping_ratio={}", q.clipping_ratio);
+}
+
+#[test]
+fn trades_fixture_transcript_splits_at_the_spoken_marker() {
+    use crate::transcript::structure::{structure_text, DEFAULT_MARKERS};
+    let markers: Vec<String> = DEFAULT_MARKERS.iter().map(|m| m.to_string()).collect();
+
+    let s = structure_text(TRADES_TRANSCRIPT.trim(), &markers)
+        .expect("the dictation contains the spoken marker");
+    assert_eq!(s.marker, "so what i want you to do");
+    assert!(s.context.starts_with("yeah so these numbers"), "context: {}", &s.context[..40.min(s.context.len())]);
+    assert!(!s.context.contains("set up those levels"), "instruction must not leak into context");
+    assert!(s.request.starts_with("so what i want you to do"), "request start");
+    assert!(s.request.contains("intellectually honest"));
+    assert!(s.request.ends_with("actual trade"));
+    assert!(s.draft.contains("# Context"), "draft carries both sections");
+    assert!(s.draft.contains("# Request (authoritative)"));
+}
+
+/// Full real-engine run on the embedded recording: whisper.cpp large-v3 on GPU transcribes the raw
+/// bytes, and the fresh transcript must still split at the spoken marker. Needs the model on disk,
+/// so it is `#[ignore]`d for the hermetic suite — run explicitly:
+/// `cargo test trades_fixture_real_engine -- --ignored` with DICTAPHONE_WHISPER_BIN/MODEL set.
+#[test]
+#[ignore]
+fn trades_fixture_real_engine_end_to_end() {
+    use crate::config::WhisperCliConfig;
+    use crate::engine::whisper_cli::WhisperCliTranscriber;
+    use crate::engine::TranscribeOpts;
+    use crate::transcript::structure::{structure_text, DEFAULT_MARKERS};
+
+    let (bin, model) = match (
+        std::env::var_os("DICTAPHONE_WHISPER_BIN"),
+        std::env::var_os("DICTAPHONE_WHISPER_MODEL"),
+    ) {
+        (Some(b), Some(m)) => (std::path::PathBuf::from(b), std::path::PathBuf::from(m)),
+        _ => {
+            eprintln!("skipping: DICTAPHONE_WHISPER_BIN / DICTAPHONE_WHISPER_MODEL not set");
+            return;
+        }
+    };
+    if !bin.exists() || !model.exists() {
+        eprintln!("skipping: engine binary or model missing on disk");
+        return;
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let wav_path = dir.path().join("trades.wav");
+    std::fs::write(&wav_path, TRADES_WAV).unwrap();
+
+    let vad = std::env::var_os("DICTAPHONE_VAD_MODEL")
+        .map(std::path::PathBuf::from)
+        .filter(|p| p.exists());
+    let t = WhisperCliTranscriber::new(WhisperCliConfig { binary: bin, model, vad_model: vad, threads: 8 });
+    let opts = TranscribeOpts {
+        language: "en".into(),
+        glossary: vec![],
+        timeout: Duration::from_secs(300),
+        work_dir: dir.path().to_path_buf(),
+    };
+    let raw = t.transcribe(&wav_path, &opts).expect("real transcription succeeds");
+
+    assert!(!raw.segments.is_empty(), "real speech must produce segments");
+    assert!(raw.segments.iter().any(|s| s.avg_prob > 0.5), "confidence populated");
+
+    let hyp = raw.text();
+    let markers: Vec<String> = DEFAULT_MARKERS.iter().map(|m| m.to_string()).collect();
+    let s = structure_text(&hyp, &markers)
+        .unwrap_or_else(|| panic!("marker must be recognized in fresh transcript: {hyp}"));
+    let req = s.request.to_lowercase();
+    assert!(req.contains("levels"), "request keeps the instruction: {req}");
+    assert!(req.contains("honest"), "request keeps the gatekeeper ask: {req}");
+}
+
+#[tokio::test]
+async fn learned_correction_surfaces_as_a_suggestion_with_replacement() {
+    use crate::transcript::model::FlagKind;
+
+    let dir = tempfile::tempdir().unwrap();
+    let config = test_config(dir.path().to_path_buf());
+    let store = Arc::new(TranscriptStore::open(config.recordings_dir()).unwrap());
+    let memory =
+        Arc::new(crate::memory::MemoryStore::open(config.data_dir.join("memory.json")).unwrap());
+    // Teach it "workers" -> "servers"; the fake transcript contains "workers".
+    memory.learn("we need more workers", "we need more servers").unwrap();
+    let transcriber: Arc<dyn Transcriber> = Arc::new(FakeTranscriber);
+    let jobs = JobManager::new(store.clone(), transcriber, config.clone(), memory);
+
+    let id = Uuid::new_v4();
+    let mut meta = RecordingMeta::new(id, "dev".into(), 16_000, 1);
+    meta.state = JobState::Recorded;
+    store.save_meta(&meta).unwrap();
+    wav::write_wav_pcm16(&store.audio_path(id), &vec![0.05f32; 16_000 * 11]).unwrap();
+
+    jobs.enqueue(id);
+    assert!(wait_for(&store, id, JobState::ReadyForReview, 15_000).await);
+
+    let m = store.get_meta(id).unwrap();
+    let corr = m
+        .flags
+        .iter()
+        .find(|f| f.kind == FlagKind::Correction)
+        .expect("a correction suggestion should be surfaced");
+    assert_eq!(corr.replacement.as_deref(), Some("servers"), "carries the corrected form to apply");
+}
+
+#[tokio::test]
+async fn near_silent_recording_skips_recognition() {
+    use crate::transcript::model::FlagKind;
+
+    let dir = tempfile::tempdir().unwrap();
+    let config = test_config(dir.path().to_path_buf());
+    let store = Arc::new(TranscriptStore::open(config.recordings_dir()).unwrap());
+    let transcriber: Arc<dyn Transcriber> = Arc::new(FakeTranscriber);
+    let memory =
+        Arc::new(crate::memory::MemoryStore::open(config.data_dir.join("memory.json")).unwrap());
+    let jobs = JobManager::new(store.clone(), transcriber, config.clone(), memory);
+
+    let id = Uuid::new_v4();
+    let mut meta = RecordingMeta::new(id, "dev".into(), 16_000, 1);
+    meta.state = JobState::Recorded;
+    store.save_meta(&meta).unwrap();
+    // Pure silence — the fake engine WOULD emit segments, so an empty transcript proves the gate ran.
+    wav::write_wav_pcm16(&store.audio_path(id), &vec![0.0f32; 16_000 * 3]).unwrap();
+
+    jobs.enqueue(id);
+    assert!(wait_for(&store, id, JobState::ReadyForReview, 10_000).await);
+
+    let raw = store.read_raw(id).unwrap().unwrap();
+    assert!(raw.segments.is_empty(), "near-silent audio should skip recognition");
+    let m = store.get_meta(id).unwrap();
+    assert!(m.quality.near_silent);
+    assert!(m.flags.iter().any(|f| matches!(f.kind, FlagKind::Silence)));
+}

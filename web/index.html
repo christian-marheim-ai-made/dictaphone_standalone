@@ -1,0 +1,145 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Dictaphone</title>
+  <link rel="stylesheet" href="/style.css" />
+</head>
+<body>
+  <header>
+    <h1>Dictaphone</h1>
+    <div class="header-right">
+      <span id="engine-badge" class="badge badge-muted" title="active recognition engine">engine: …</span>
+    </div>
+  </header>
+
+  <!-- Recording controls -->
+  <section id="record-panel" class="panel">
+    <div class="record-row">
+      <select id="device-select" title="input device"></select>
+      <button id="record-btn" class="btn btn-primary">● Record</button>
+      <button id="pause-btn" class="btn btn-ghost hidden">⏸ Pause</button>
+      <button id="cancel-btn" class="btn btn-ghost hidden">Discard</button>
+      <label class="btn btn-ghost" for="import-file" title="transcribe an existing audio file">⬆ Import</label>
+      <input id="import-file" type="file" accept="audio/*,.mp3,.m4a,.flac,.wav,.ogg" class="hidden" />
+      <span id="timer" class="timer hidden">00:00</span>
+      <canvas id="wave" class="wave hidden" width="240" height="22"></canvas>
+      <div id="meter" class="meter hidden"><div id="meter-fill"></div></div>
+    </div>
+    <p class="hint" id="record-hint">Pick an input and hit Record. Speak a thought; pauses and silence are handled for you.</p>
+  </section>
+
+  <details id="memory-panel" class="panel">
+    <summary>Personal memory — glossary &amp; learned corrections</summary>
+    <div class="memory-body">
+      <div class="mem-col">
+        <h3>Glossary</h3>
+        <p class="hint">Canonical terms bias recognition; aliases also get flagged for review.</p>
+        <div class="glossary-add">
+          <input id="gloss-canonical" placeholder="Canonical (e.g. Tokio)" />
+          <input id="gloss-aliases" placeholder="aliases, comma-separated" />
+          <button id="gloss-add-btn" class="btn">Add</button>
+        </div>
+        <ul id="glossary-list" class="mem-list"></ul>
+      </div>
+      <div class="mem-col">
+        <h3>Learned corrections</h3>
+        <p class="hint">Learned from your Verbatim fixes (raw → corrected). Suggestion-only — never auto-applied.</p>
+        <ul id="corrections-list" class="mem-list"></ul>
+        <p class="empty" id="corrections-empty">Nothing learned yet.</p>
+      </div>
+      <div class="mem-col">
+        <h3>Think-aloud markers</h3>
+        <p class="hint">Spoken phrases that mark where your <em>actual request</em> begins — everything before becomes loose context. One per line.</p>
+        <textarea id="markers-text" class="markers-editor" rows="4" spellcheck="false"></textarea>
+        <div class="save-row"><button id="markers-save-btn" class="btn">Save markers</button> <span id="markers-saved" class="saved-indicator"></span></div>
+      </div>
+    </div>
+  </details>
+
+  <div class="columns">
+    <!-- Recording list -->
+    <aside id="list-panel" class="panel">
+      <h2>Recordings</h2>
+      <ul id="recording-list" class="recording-list"></ul>
+      <p class="empty" id="list-empty">No recordings yet.</p>
+    </aside>
+
+    <!-- Review -->
+    <section id="review-panel" class="panel review hidden">
+      <div class="review-header">
+        <h2 id="review-title">Review</h2>
+        <div id="review-badges" class="badges"></div>
+        <button id="close-review" class="btn btn-ghost">✕</button>
+      </div>
+
+      <div id="review-status" class="review-status"></div>
+
+      <div id="review-body" class="review-body hidden">
+        <div class="tabs">
+          <button class="tab active" data-tab="raw">Raw</button>
+          <button class="tab" data-tab="verbatim">Verbatim (fix mishearings)</button>
+          <button class="tab" data-tab="editorial">Editorial (rewrite)</button>
+        </div>
+
+        <div id="find-bar" class="find-bar hidden">
+          <input id="find-input" placeholder="find" />
+          <input id="replace-input" placeholder="replace with" />
+          <button id="replace-all-btn" class="btn btn-ghost">Replace all</button>
+          <span id="find-count" class="hint"></span>
+        </div>
+
+        <!-- RAW: read-only, segment blocks + flag queue -->
+        <div id="tab-raw" class="tab-pane active">
+          <div class="raw-wrap">
+            <div id="raw-segments" class="raw-segments"></div>
+            <div class="flag-queue">
+              <h3>Review queue <span id="flag-count" class="badge badge-muted">0</span></h3>
+              <ul id="flag-list"></ul>
+              <p class="hint">Numbers, dates, negations, names, low-confidence spans and likely silence are flagged — the places a mishearing changes meaning.</p>
+            </div>
+          </div>
+        </div>
+
+        <!-- VERBATIM -->
+        <div id="tab-verbatim" class="tab-pane">
+          <p class="hint">Correct only what was <em>misheard</em> — keep it to what you actually said.</p>
+          <textarea id="verbatim-text" class="editor" spellcheck="true"></textarea>
+          <div class="save-row"><span id="verbatim-saved" class="saved-indicator"></span></div>
+        </div>
+
+        <!-- EDITORIAL -->
+        <div id="tab-editorial" class="tab-pane">
+          <p class="hint">Rewrite for the reader — trim filler, reorganize. This is <em>not</em> treated as a mishearing.</p>
+          <div class="structure-row">
+            <button id="structure-btn" class="btn btn-ghost" title="split at your spoken marker into context + request">✂ Structure from marker</button>
+            <span id="marker-hint" class="hint"></span>
+          </div>
+          <textarea id="editorial-text" class="editor" spellcheck="true"></textarea>
+          <div class="save-row"><span id="editorial-saved" class="saved-indicator"></span></div>
+        </div>
+
+        <!-- Approve bar -->
+        <div class="approve-bar">
+          <label>Send from:
+            <select id="approve-layer">
+              <option value="editorial">Editorial</option>
+              <option value="verbatim">Verbatim</option>
+              <option value="raw">Raw</option>
+            </select>
+          </label>
+          <button id="approve-btn" class="btn btn-primary">✓ Approve &amp; Copy</button>
+          <button id="delete-audio-btn" class="btn btn-ghost" title="drop the private audio, keep the text">Delete audio</button>
+          <button id="delete-btn" class="btn btn-danger" title="delete recording + all transcripts">Delete</button>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <audio id="player" preload="auto"></audio>
+  <div id="toast" class="toast hidden"></div>
+
+  <script src="/app.js" defer></script>
+</body>
+</html>

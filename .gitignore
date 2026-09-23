@@ -1,0 +1,15 @@
+# Rust build output
+/target
+
+# runtime data: recordings, transcripts, approved text (private, never committed)
+/data
+
+# downloaded models + engine binary (large, fetched separately)
+/models
+/bin
+whisper-cli.exe
+*.bin
+
+# editor / OS cruft
+*.log
+.DS_Store

@@ -1,0 +1,123 @@
+# Dictaphone
+
+A local, hardened **speech-to-text dictaphone** — no listener, no conversation, no streaming. You
+record a thought; the machine transcribes it accurately (Whisper large-v3 on your GPU); you fix
+what was misheard; the clean text lands on your clipboard and in a file.
+
+Everything runs on **this machine only** (loopback, single user, no auth). Audio never leaves the PC.
+
+Full design + decisions log: [`docs/PLAN.md`](docs/PLAN.md).
+
+## Quick start
+
+```powershell
+.\run.ps1
+```
+
+Then open **http://127.0.0.1:7867**. Pick your mic, hit **Record**, speak, hit **Stop**. When the
+transcript is ready, review it (low-confidence spans and numbers/dates/negations/names are flagged),
+correct any mishearings, and click **Approve & Copy** — the clean text is on your clipboard and saved
+under `data/approved/`.
+
+## Features
+
+- **Record** live, or **Import** an existing audio file (MP3 / M4A / FLAC / WAV / OGG — decoded
+  in-process, no ffmpeg).
+- **Pause/resume** while recording (a pause simply drops out — no silence recorded).
+- **Personal memory**: an editable **glossary** (biases recognition) and **learned corrections** —
+  when you fix a mishearing in the Verbatim layer, the tool remembers and *suggests* that correction
+  on future recordings (suggestion-only; learned only from raw→verbatim). Each suggestion has an
+  **Apply** button that inserts the fix into the Verbatim text in one click.
+- **Review** with a grouped queue (silence, low-confidence, numbers, dates, negations, glossary,
+  suggestions), segment playback, and a waveform.
+- **Keyboard shortcuts**: `R` record/stop · `P` pause · `Esc` cancel/close · `1/2/3` switch tabs ·
+  `Ctrl+Enter` approve. Plus find-and-replace in the editor.
+- **Think-aloud mode**: ramble your thought process, then say a marker phrase — by default
+  **"so what I want you to do…"** — and the **✂ Structure from marker** button (Editorial tab)
+  splits the transcript into `Context (loose, non-binding)` vs `Request (authoritative)`. The
+  receiving AI treats only the request as the ask. Deterministic (the split is where you spoke the
+  marker); marker phrases are editable in the memory panel; the last marker wins if you restate.
+- **Voice memory is shared across mic profiles** (`data\memory-shared.json`): glossary, learned
+  corrections, and markers are your *vocabulary*, not the microphone's — so training on the laptop
+  mic carries to a better mic. Recordings stay strictly per-profile. To share across machines, sync
+  that one file (or set `DICTAPHONE_MEMORY`).
+
+## One-shot / headless
+
+Transcribe any WAV, or run the accuracy benchmark, from the terminal:
+
+```powershell
+$env:DICTAPHONE_WHISPER_BIN='...\bin\whisper-cublas\Release\whisper-cli.exe'
+$env:DICTAPHONE_WHISPER_MODEL='...\models\ggml-large-v3.bin'
+$env:DICTAPHONE_VAD_MODEL='...\models\ggml-silero-v5.1.2.bin'
+dictaphone transcribe path\to\audio.wav     # transcript + per-segment confidence + flags
+dictaphone bench-record benchmark\mine      # guided: records a corpus of your voice (Enter=start/stop)
+dictaphone bench benchmark\mine             # WER + number/negation/glossary error rates + silence check
+```
+
+**Record your own benchmark**: `dictaphone bench-record <dir>` walks you through a built-in prompt
+set (ordinary speech, Rust/tooling terms, Nordic names, numbers, dates, negations, quiet/fast/slow
+speech, a self-correction, and a silence clip) — press Enter to start, read the line aloud, Enter to
+stop. It writes `<name>.wav` + `<name>.txt` per clip. Pass a text file (one sentence per line) to use
+your own prompts. Then tune any `.txt` to your actual verbatim and run `dictaphone bench <dir>`.
+
+**Benchmark corpus**: a folder of `<name>.wav` clips each with a `<name>.txt` reference transcript
+(an empty `.txt` marks a silence clip whose output should be empty). Record a set of your own voice
+— technical terms, Nordic names, numbers, quiet/fast speech, self-corrections — drop them in, and
+`dictaphone bench <dir>` measures accuracy so model/glossary changes are proven, not guessed. A
+2-clip sample (JFK + silence) ships in `fixtures/bench/`.
+
+## What makes it a *hardened* dictaphone
+
+The engineering is in transcription quality, not plumbing. Against the real failure modes of dictation
+(verified working — see the smoke tests in `docs/PLAN.md` §12):
+
+- **Silence / long pauses → no phantom text.** Silero VAD (`--vad`) strips non-speech before it ever
+  reaches the decoder, so a pause doesn't become "thank you". Belt-and-suspenders: even with VAD off,
+  a segment whose *audio* is silent + matches a stock hallucination phrase is flagged.
+- **Repetition loops broken** via `-mc 0` (no prior-context carryover) + an n-gram repetition flag.
+- **Unclear speech surfaced, not hidden.** Per-token probabilities → low-confidence spans highlighted.
+- **High-stakes errors caught.** Numbers, dates, **negations** (a dropped "not" reverses meaning),
+  and domain names get explicit review markers.
+- **Nothing is silently rewritten.** The raw transcript is immutable; your *verbatim correction* and
+  any *editorial rewrite* are separate layers, and nothing is ever sent anywhere automatically.
+
+## Configuration (environment variables)
+
+| Var | Default | Meaning |
+|---|---|---|
+| `DICTAPHONE_WHISPER_BIN` | *(unset → fake engine)* | Path to `whisper-cli.exe` |
+| `DICTAPHONE_WHISPER_MODEL` | *(unset → fake engine)* | Path to the GGML model |
+| `DICTAPHONE_VAD_MODEL` | *(unset → VAD off)* | Path to the Silero VAD GGML model |
+| `DICTAPHONE_DATA` | `data` | Where recordings/transcripts/approved text live |
+| `DICTAPHONE_WEB` | `web` | Static UI directory |
+| `DICTAPHONE_BIND` | `127.0.0.1:7867` | Loopback bind address |
+| `DICTAPHONE_LANG` | `en` | Forced dictation language |
+| `DICTAPHONE_LOW_CONF` | `0.55` | Below this avg token-prob, a segment is flagged |
+| `DICTAPHONE_MAX_RECORDING_SECS` | `3600` | Hard cap on a recording |
+| `DICTAPHONE_TRANSCRIBE_TIMEOUT_SECS` | `1800` | Kill the recognizer after this |
+
+If the whisper binary/model aren't set, the app runs on a built-in **fake engine** — recording,
+review, and handoff all work with placeholder text (useful for UI work).
+
+## Data layout (all local, git-ignored)
+
+```
+data/
+  recordings/<id>/{meta.json, audio.wav, raw.json, verbatim.json, editorial.json}
+  approved/<timestamp>-<id>.txt      # exactly what you approved
+models/   bin/                        # downloaded engine + models (git-ignored)
+```
+
+## Development
+
+```powershell
+$env:CARGO_TARGET_DIR='C:\claude-target\dictaphone'
+cargo test          # unit + walking-skeleton integration (runs on the fake engine, no model needed)
+cargo build
+```
+
+Layout: `src/audio` (cpal capture, WAV/resample, quality), `src/engine` (the `Transcriber` seam +
+fake + whisper.cpp adapter), `src/transcript` (three-layer model, flagging, JSON store), `src/jobs`
+(state machine + runner), `src/api` (loopback REST), `web/` (UI). The engine is behind a trait, so an
+in-process `whisper-rs` backend can replace the subprocess later without touching anything else.

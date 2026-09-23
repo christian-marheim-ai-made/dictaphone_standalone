@@ -1,0 +1,213 @@
+//! Dictaphone — a local, hardened speech-to-text dictaphone (no listener).
+//!
+//! Composition root: wires config → store → engine → job runner → HTTP, and serves the local web UI
+//! on loopback only. See `docs/PLAN.md` for the full design and decisions log.
+
+mod api;
+mod audio;
+mod bench;
+mod config;
+mod engine;
+mod handoff;
+mod jobs;
+mod memory;
+mod transcript;
+
+#[cfg(test)]
+mod skeleton;
+
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use anyhow::Context;
+use tracing_subscriber::EnvFilter;
+
+use crate::audio::{analysis, wav};
+use crate::config::{Config, EngineConfig};
+use crate::engine::fake::FakeTranscriber;
+use crate::engine::whisper_cli::WhisperCliTranscriber;
+use crate::engine::{TranscribeOpts, Transcriber};
+use crate::jobs::manager::JobManager;
+use crate::transcript::flags::compute_flags;
+use crate::transcript::model::EngineInfo;
+use crate::transcript::store::TranscriptStore;
+
+fn build_transcriber(config: &Config) -> Arc<dyn Transcriber> {
+    match &config.engine {
+        EngineConfig::Fake => Arc::new(FakeTranscriber),
+        EngineConfig::WhisperCli(cfg) => Arc::new(WhisperCliTranscriber::new(cfg.clone())),
+    }
+}
+
+/// Shared application state (behind an `Arc`, used as axum state).
+pub struct AppState {
+    pub config: Config,
+    pub store: Arc<TranscriptStore>,
+    pub jobs: JobManager,
+    /// The single capture slot (Idle / Starting / Recording).
+    pub capture: Mutex<api::CaptureSlot>,
+    /// Personal glossary + learned corrections.
+    pub memory: Arc<memory::MemoryStore>,
+    /// Static description of the active engine (for the UI).
+    pub engine_info: EngineInfo,
+}
+
+pub type Shared = Arc<AppState>;
+
+#[tokio::main]
+async fn main() -> anyhow::Result<()> {
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| EnvFilter::new("dictaphone=info,tower_http=warn")),
+        )
+        .init();
+
+    let config = Config::from_env();
+
+    // One-shot headless mode: `dictaphone transcribe <wav>` — transcribe a file and print the
+    // result (text, per-segment confidence, review flags). Handy on its own and the real-engine
+    // smoke test.
+    let args: Vec<String> = std::env::args().collect();
+    if args.get(1).map(String::as_str) == Some("transcribe") {
+        let path = args.get(2).context("usage: dictaphone transcribe <wav-file>")?;
+        return run_oneshot(&config, Path::new(path));
+    }
+    if args.get(1).map(String::as_str) == Some("bench") {
+        let dir = args.get(2).context("usage: dictaphone bench <corpus-dir>")?;
+        return bench::run_bench(&config, Path::new(dir));
+    }
+    if args.get(1).map(String::as_str) == Some("bench-record") {
+        let dir = args.get(2).context("usage: dictaphone bench-record <dir> [prompts-file]")?;
+        let prompts = args.get(3).map(|p| Path::new(p.as_str()));
+        return bench::record_corpus(&config, Path::new(dir), prompts);
+    }
+
+    std::fs::create_dir_all(&config.data_dir)
+        .with_context(|| format!("creating data dir {}", config.data_dir.display()))?;
+
+    let store = Arc::new(TranscriptStore::open(config.recordings_dir())?);
+
+    // One-time migration: earlier builds kept memory per-profile at <data>/memory.json. If the
+    // shared file doesn't exist yet but a per-profile one does, carry it over.
+    let legacy_memory = config.data_dir.join("memory.json");
+    if !config.memory_path.exists() && legacy_memory.exists() {
+        if let Some(parent) = config.memory_path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        match std::fs::copy(&legacy_memory, &config.memory_path) {
+            Ok(_) => tracing::info!(
+                "migrated per-profile memory {} -> shared {}",
+                legacy_memory.display(),
+                config.memory_path.display()
+            ),
+            Err(e) => tracing::warn!(error = %e, "could not migrate per-profile memory"),
+        }
+    }
+    let memory = Arc::new(memory::MemoryStore::open(config.memory_path.clone())?);
+
+    let transcriber = build_transcriber(&config);
+    let engine_info = transcriber.describe();
+
+    let jobs = JobManager::new(store.clone(), transcriber, config.clone(), memory.clone());
+    // Resume anything left mid-flight by a previous run.
+    jobs.recover_incomplete();
+
+    let state: Shared = Arc::new(AppState {
+        config: config.clone(),
+        store,
+        jobs,
+        capture: Mutex::new(api::CaptureSlot::Idle),
+        memory,
+        engine_info: engine_info.clone(),
+    });
+
+    let web_dir = std::env::var_os("DICTAPHONE_WEB")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("web"));
+
+    let app = api::router(state, web_dir);
+
+    let listener = tokio::net::TcpListener::bind(&config.bind_addr)
+        .await
+        .with_context(|| format!("binding {}", config.bind_addr))?;
+
+    tracing::info!("dictaphone listening on http://{}", config.bind_addr);
+    tracing::info!(
+        "engine: {} / model {} ({})",
+        engine_info.name,
+        engine_info.model,
+        config.engine_kind()
+    );
+    if config.engine_kind() == "fake" {
+        tracing::warn!(
+            "running with the FAKE engine (no model installed). Set DICTAPHONE_WHISPER_BIN and \
+             DICTAPHONE_WHISPER_MODEL to enable real transcription."
+        );
+    }
+
+    axum::serve(listener, app).await?;
+    Ok(())
+}
+
+/// Transcribe a single WAV and print the result — headless one-shot mode + real-engine smoke test.
+fn run_oneshot(config: &Config, wav_path: &Path) -> anyhow::Result<()> {
+    let transcriber = build_transcriber(config);
+    let info = transcriber.describe();
+    println!("engine: {} / model {}", info.name, info.model);
+    if config.engine_kind() == "fake" {
+        eprintln!("(fake engine — set DICTAPHONE_WHISPER_BIN + DICTAPHONE_WHISPER_MODEL for real transcription)");
+    }
+
+    let samples =
+        wav::read_wav_16k_mono(wav_path).with_context(|| format!("reading {}", wav_path.display()))?;
+    let q = analysis::analyze(&samples);
+    println!(
+        "audio: {:.1}s  rms={:.3} peak={:.2} speech={:.0}%{}",
+        q.duration_ms as f32 / 1000.0,
+        q.rms,
+        q.peak,
+        q.speech_ratio * 100.0,
+        if q.near_silent { "  [near-silent]" } else { "" }
+    );
+
+    let work = std::env::temp_dir().join(format!("dictaphone-oneshot-{}", std::process::id()));
+    std::fs::create_dir_all(&work)?;
+    let canon = work.join("audio.wav");
+    wav::write_wav_pcm16(&canon, &samples)?;
+
+    let opts = TranscribeOpts {
+        language: config.engine_language(),
+        glossary: config.glossary.clone(),
+        timeout: Duration::from_secs(config.transcribe_timeout_secs),
+        work_dir: work.clone(),
+    };
+    let started = std::time::Instant::now();
+    let mut raw = transcriber.transcribe(&canon, &opts)?;
+    let ms = started.elapsed().as_millis();
+
+    for seg in &mut raw.segments {
+        seg.no_speech_prob = analysis::segment_no_speech_proxy(&samples, seg.t0_ms, seg.t1_ms);
+    }
+    let flags = compute_flags(&raw, &config.glossary, config.low_confidence_threshold);
+
+    println!("\n--- TRANSCRIPT ({ms} ms) ---\n{}\n", raw.text());
+    println!("--- SEGMENTS ---");
+    for s in &raw.segments {
+        println!(
+            "  [{:>6} ms] conf={:>3.0}% nsp={:.2}  {}",
+            s.t0_ms,
+            s.avg_prob * 100.0,
+            s.no_speech_prob,
+            s.text.trim()
+        );
+    }
+    println!("\n--- REVIEW FLAGS ({}) ---", flags.len());
+    for f in &flags {
+        println!("  {:<14} '{}'  — {}", format!("{:?}", f.kind), f.snippet, f.note);
+    }
+
+    let _ = std::fs::remove_dir_all(&work);
+    Ok(())
+}

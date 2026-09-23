@@ -1,0 +1,744 @@
+"use strict";
+
+// ---- small helpers ---------------------------------------------------------
+
+async function api(path, opts = {}) {
+  const res = await fetch(path, {
+    headers: { "Content-Type": "application/json" },
+    ...opts,
+  });
+  if (!res.ok) {
+    let msg = res.statusText;
+    try { msg = (await res.json()).error || msg; } catch (_) {}
+    throw new Error(msg);
+  }
+  const ct = res.headers.get("content-type") || "";
+  return ct.includes("application/json") ? res.json() : res;
+}
+
+const $ = (id) => document.getElementById(id);
+function esc(s) {
+  return (s || "").replace(/[&<>"]/g, (c) =>
+    ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+}
+function fmtTime(ms) {
+  const s = Math.max(0, Math.round(ms / 1000));
+  return String(Math.floor(s / 60)).padStart(2, "0") + ":" + String(s % 60).padStart(2, "0");
+}
+function toast(msg, ms = 3200) {
+  const t = $("toast");
+  t.textContent = msg;
+  t.classList.remove("hidden");
+  clearTimeout(toast._t);
+  toast._t = setTimeout(() => t.classList.add("hidden"), ms);
+}
+
+// ---- state -----------------------------------------------------------------
+
+const state = {
+  recording: false,
+  recordStart: 0,
+  levelTimer: null,
+  timerTimer: null,
+  currentId: null,
+  currentDetail: null,
+  saveTimers: {},
+  paused: false,
+  levels: [],
+  markers: [],
+  // Whether the user actually typed into each layer. A layer is persisted/handed off ONLY if truly
+  // edited — never because a textarea was merely prefilled with a fallback (that silently created a
+  // spurious editorial revision holding stale raw text).
+  dirty: { verbatim: false, editorial: false },
+};
+
+// Strip surrounding punctuation (matches the server's core()) for word matching.
+function coreWord(s) {
+  return (s || "").replace(/^[.,!?;:"'()]+|[.,!?;:"'()]+$/g, "").toLowerCase();
+}
+
+// Highlight flagged words by tokenizing (not string.replace): marks EVERY occurrence, never nests
+// <mark> tags, and is immune to regex/`$` metacharacters in the text.
+function renderSegmentHTML(text, wordFlags) {
+  const flagged = {};
+  wordFlags.forEach((f) => {
+    const key = coreWord((f.snippet || "").split(" ")[0]);
+    if (key && !(key in flagged)) flagged[key] = f.kind;
+  });
+  return text
+    .split(/(\s+)/)
+    .map((p) => {
+      if (p === "" || /^\s+$/.test(p)) return esc(p);
+      const kind = flagged[coreWord(p)];
+      return kind ? '<mark class="' + kind + '">' + esc(p) + "</mark>" : esc(p);
+    })
+    .join("");
+}
+
+// ---- status + devices ------------------------------------------------------
+
+async function loadStatus() {
+  try {
+    const s = await api("/api/status");
+    const badge = $("engine-badge");
+    badge.textContent = "engine: " + s.engine_kind + " / " + s.engine.model;
+    badge.className = "badge " + (s.engine_kind === "fake" ? "badge-warn" : "badge-muted");
+    if (s.engine_kind === "fake") {
+      $("record-hint").textContent =
+        "Running the FAKE engine (no model installed yet) — transcripts are placeholder text. Recording, review and handoff all work.";
+    }
+  } catch (e) { /* ignore */ }
+}
+
+async function loadDevices() {
+  try {
+    const devices = await api("/api/devices");
+    const sel = $("device-select");
+    sel.innerHTML = "";
+    if (devices.length === 0) {
+      sel.innerHTML = '<option value="">(no input devices)</option>';
+      return;
+    }
+    devices.forEach((d, i) => {
+      const o = document.createElement("option");
+      o.value = d;
+      o.textContent = i === 0 ? d + "  (default)" : d;
+      sel.appendChild(o);
+    });
+  } catch (e) { toast("Could not list devices: " + e.message); }
+}
+
+// ---- recording -------------------------------------------------------------
+
+async function startRecording() {
+  const device_name = $("device-select").value || null;
+  try {
+    await api("/api/record/start", { method: "POST", body: JSON.stringify({ device_name }) });
+    toast("Recording…");
+    state.recording = true;
+    state.recordStart = Date.now();
+    const btn = $("record-btn");
+    btn.textContent = "■ Stop";
+    btn.classList.add("recording");
+    state.paused = false;
+    state.levels = [];
+    $("pause-btn").textContent = "⏸ Pause";
+    $("pause-btn").classList.remove("paused", "hidden");
+    $("cancel-btn").classList.remove("hidden");
+    $("timer").classList.remove("hidden");
+    $("meter").classList.remove("hidden");
+    $("wave").classList.remove("hidden");
+    state.levelTimer = setInterval(pollLevel, 150);
+    state.timerTimer = setInterval(() => {
+      $("timer").textContent = fmtTime(Date.now() - state.recordStart);
+    }, 250);
+  } catch (e) { toast("Start failed: " + e.message); }
+}
+
+async function stopRecording() {
+  try {
+    const r = await api("/api/record/stop", { method: "POST" });
+    resetRecordUI();
+    await refreshList();
+    if (r && r.id) openRecording(r.id);
+  } catch (e) { toast("Stop failed: " + e.message); resetRecordUI(); }
+}
+
+async function cancelRecording() {
+  try { await api("/api/record/cancel", { method: "POST" }); } catch (_) {}
+  resetRecordUI();
+  refreshList();
+}
+
+async function importFile(file) {
+  if (!file) return;
+  const ext = (file.name.split(".").pop() || "").toLowerCase();
+  toast("Importing " + file.name + " …", 60000);
+  try {
+    const res = await fetch(
+      "/api/import?ext=" + encodeURIComponent(ext) + "&name=" + encodeURIComponent(file.name),
+      { method: "POST", body: file }
+    );
+    if (!res.ok) {
+      let m = res.statusText;
+      try { m = (await res.json()).error || m; } catch (_) {}
+      throw new Error(m);
+    }
+    const r = await res.json();
+    toast("Imported — transcribing…");
+    await refreshList();
+    openRecording(r.id);
+  } catch (e) { toast("Import failed: " + e.message); }
+}
+
+function resetRecordUI() {
+  state.recording = false;
+  clearInterval(state.levelTimer);
+  clearInterval(state.timerTimer);
+  const btn = $("record-btn");
+  btn.textContent = "● Record";
+  btn.classList.remove("recording");
+  $("pause-btn").classList.add("hidden");
+  $("cancel-btn").classList.add("hidden");
+  $("timer").classList.add("hidden");
+  $("meter").classList.add("hidden");
+  $("wave").classList.add("hidden");
+  $("meter-fill").style.width = "0%";
+}
+
+async function pollLevel() {
+  try {
+    const l = await api("/api/level");
+    if (!l.recording) { return; }
+    state.paused = l.paused;
+    const pb = $("pause-btn");
+    pb.textContent = l.paused ? "▶ Resume" : "⏸ Pause";
+    pb.classList.toggle("paused", l.paused);
+    $("meter-fill").style.width = Math.min(100, Math.round(l.level * 140)) + "%";
+    state.levels.push(l.paused ? 0 : l.level);
+    if (state.levels.length > 400) state.levels.shift();
+    drawWave();
+  } catch (_) {}
+}
+
+async function togglePause() {
+  if (!state.recording) return;
+  try {
+    await api(state.paused ? "/api/record/resume" : "/api/record/pause", { method: "POST" });
+  } catch (e) { toast(e.message); }
+}
+
+function drawWave() {
+  const c = $("wave");
+  const ctx = c.getContext("2d");
+  const w = c.width, h = c.height;
+  ctx.clearRect(0, 0, w, h);
+  const n = state.levels.length;
+  if (!n) return;
+  const bw = 3, gap = 1, maxBars = Math.floor(w / (bw + gap));
+  const start = Math.max(0, n - maxBars);
+  ctx.fillStyle = state.paused ? "#e0a53b" : "#43c59e";
+  for (let i = start; i < n; i++) {
+    const lvl = Math.min(1, state.levels[i] * 1.4);
+    const bh = Math.max(1, lvl * (h - 2));
+    ctx.fillRect((i - start) * (bw + gap), (h - bh) / 2, bw, bh);
+  }
+}
+
+// ---- recordings list -------------------------------------------------------
+
+const PROCESSING = ["recording", "recorded", "normalizing", "transcribing", "post_processing"];
+
+async function refreshList() {
+  let items;
+  try { items = await api("/api/recordings"); } catch (_) { return; }
+  const ul = $("recording-list");
+  $("list-empty").classList.toggle("hidden", items.length > 0);
+  ul.innerHTML = "";
+  items.forEach((m) => {
+    const li = document.createElement("li");
+    if (m.id === state.currentId) li.classList.add("active");
+    const when = new Date(m.created_at).toLocaleString();
+    const flags = (m.flags || []).length;
+    const q = [];
+    if (m.quality && m.quality.near_silent) q.push('<span class="badge badge-warn">near-silent</span>');
+    if (m.quality && m.quality.clipped) q.push('<span class="badge badge-danger">clipped</span>');
+    li.innerHTML =
+      '<div class="rec-title"><span>' + when + "</span>" +
+      '<span class="badge badge-state state-' + m.state + '">' + m.state.replace(/_/g, " ") + "</span></div>" +
+      '<div class="rec-sub">' +
+      "<span>" + fmtTime((m.quality && m.quality.duration_ms) || 0) + "</span>" +
+      (flags ? '<span class="badge badge-muted">' + flags + " flags</span>" : "") +
+      q.join("") +
+      "</div>";
+    li.onclick = () => openRecording(m.id);
+    ul.appendChild(li);
+  });
+
+  // keep an open, still-processing recording fresh
+  if (state.currentId && state.currentDetail && PROCESSING.includes(state.currentDetail.meta.state)) {
+    openRecording(state.currentId, true);
+  }
+}
+
+// ---- review ----------------------------------------------------------------
+
+async function openRecording(id, silent) {
+  state.currentId = id;
+  try {
+    const detail = await api("/api/recordings/" + id);
+    state.currentDetail = detail;
+    renderReview(detail);
+  } catch (e) {
+    // If the server no longer knows this recording (e.g. it restarted underneath us), drop the
+    // stale panel instead of freezing on the last-seen state forever.
+    if (/not found/i.test(e.message)) {
+      $("review-panel").classList.add("hidden");
+      state.currentId = null;
+      state.currentDetail = null;
+      if (!silent) toast("That recording no longer exists on the server.");
+      return;
+    }
+    if (!silent) toast("Open failed: " + e.message);
+  }
+  if (!silent) document.querySelectorAll(".recording-list li").forEach((li) => li.classList.remove("active"));
+}
+
+function renderReview(d) {
+  const panel = $("review-panel");
+  panel.classList.remove("hidden");
+  const m = d.meta;
+  $("review-title").textContent = "Recording " + m.id.slice(0, 8);
+
+  const badges = [];
+  badges.push('<span class="badge badge-state state-' + m.state + '">' + m.state.replace(/_/g, " ") + "</span>");
+  if (m.transcribe_ms != null) badges.push('<span class="badge badge-muted">' + (m.transcribe_ms / 1000).toFixed(1) + "s</span>");
+  if (m.engine) badges.push('<span class="badge badge-muted">' + esc(m.engine.model) + "</span>");
+  if (m.quality && m.quality.near_silent) badges.push('<span class="badge badge-warn">near-silent</span>');
+  if (m.quality && m.quality.clipped) badges.push('<span class="badge badge-danger">clipped</span>');
+  $("review-badges").innerHTML = badges.join("");
+
+  const body = $("review-body");
+  const status = $("review-status");
+  if (PROCESSING.includes(m.state)) {
+    body.classList.add("hidden");
+    status.textContent = m.state === "transcribing" ? "Transcribing…" : "Processing…";
+    return;
+  }
+  if (m.state === "failed") {
+    body.classList.add("hidden");
+    status.innerHTML = "Failed: " + esc(m.failure_reason || "unknown") +
+      ' &nbsp; <button class="btn btn-ghost" onclick="retryRec(\'' + m.id + '\')">Retry</button>';
+    return;
+  }
+  status.textContent = "";
+  body.classList.remove("hidden");
+
+  renderRawSegments(d);
+  renderFlags(d);
+
+  const vt = $("verbatim-text");
+  vt.value = d.verbatim != null ? d.verbatim : (d.raw_text || "");
+  const et = $("editorial-text");
+  et.value = d.editorial != null ? d.editorial : (d.verbatim != null ? d.verbatim : (d.raw_text || ""));
+
+  const layer = $("approve-layer");
+  layer.value = d.editorial != null ? "editorial" : (d.verbatim != null ? "verbatim" : "raw");
+
+  // Freshly loaded: neither box has been user-edited yet (prefill is not a real edit).
+  state.dirty = { verbatim: false, editorial: false };
+}
+
+function renderRawSegments(d) {
+  const flags = d.meta.flags || [];
+  const bySeg = {};
+  flags.forEach((f) => {
+    if (f.segment_index == null) return;
+    (bySeg[f.segment_index] = bySeg[f.segment_index] || []).push(f);
+  });
+  const wrap = $("raw-segments");
+  wrap.innerHTML = "";
+  d.segments.forEach((seg) => {
+    const segFlags = bySeg[seg.index] || [];
+    const cls = [];
+    if (segFlags.some((f) => f.kind === "silence")) cls.push("silence");
+    if (segFlags.some((f) => f.kind === "low_confidence")) cls.push("low_confidence");
+
+    // mark high-impact word snippets inside the segment text (every occurrence, no nested marks)
+    const wordFlags = segFlags.filter((f) =>
+      ["number", "date", "negation", "glossary_term", "repetition"].includes(f.kind)
+    );
+    const html = renderSegmentHTML(seg.text.trim(), wordFlags);
+
+    const div = document.createElement("div");
+    div.className = "segment " + cls.join(" ");
+    div.id = "seg-" + seg.index;
+    div.innerHTML =
+      '<button class="seg-play" onclick="playSeg(' + seg.t0_ms + "," + seg.t1_ms + ')">▶ ' +
+      fmtTime(seg.t0_ms) + "</button>" +
+      '<span class="seg-conf">' + Math.round(seg.avg_prob * 100) + "%</span>" +
+      html;
+    wrap.appendChild(div);
+  });
+}
+
+function renderFlags(d) {
+  const flags = d.meta.flags || [];
+  $("flag-count").textContent = flags.length;
+  const ul = $("flag-list");
+  ul.innerHTML = "";
+  const order = ["silence", "correction", "low_confidence", "negation", "number", "date", "glossary_term", "repetition"];
+  const groups = {};
+  flags.forEach((f) => { (groups[f.kind] = groups[f.kind] || []).push(f); });
+  order.filter((k) => groups[k]).forEach((k) => {
+    const head = document.createElement("li");
+    head.className = "flag-group-head";
+    head.innerHTML = "<span>" + k.replace(/_/g, " ") + "</span><span>" + groups[k].length + "</span>";
+    ul.appendChild(head);
+    groups[k].forEach((f) => {
+      const li = document.createElement("li");
+      li.innerHTML =
+        '<span class="flag-chip ' + f.kind + '">' + f.kind.replace(/_/g, " ") + "</span>" +
+        esc(f.snippet) +
+        '<span class="flag-note">' + esc(f.note) + "</span>";
+      li.onclick = () => {
+        const seg = d.segments.find((s) => s.index === f.segment_index);
+        const el = $("seg-" + f.segment_index);
+        if (el) { el.scrollIntoView({ behavior: "smooth", block: "center" }); el.style.outline = "1px solid var(--accent)"; setTimeout(() => (el.style.outline = ""), 1200); }
+        if (seg) playSeg(seg.t0_ms, seg.t1_ms);
+      };
+      if (f.kind === "correction" && f.replacement) {
+        const ap = document.createElement("button");
+        ap.className = "apply-btn";
+        ap.textContent = "Apply";
+        ap.title = "replace in Verbatim: " + f.snippet + " → " + f.replacement;
+        ap.onclick = (ev) => { ev.stopPropagation(); applySuggestion(f.snippet, f.replacement); };
+        li.appendChild(ap);
+      }
+      ul.appendChild(li);
+    });
+  });
+}
+
+// ---- segment playback ------------------------------------------------------
+
+function playSeg(t0, t1) {
+  const player = $("player");
+  const src = "/api/recordings/" + state.currentId + "/audio";
+  if (!player.src.endsWith(src)) player.src = src;
+  player.currentTime = t0 / 1000;
+  player.play();
+  clearTimeout(playSeg._t);
+  playSeg._t = setTimeout(() => player.pause(), Math.max(200, t1 - t0));
+}
+
+// ---- autosave --------------------------------------------------------------
+
+function scheduleSave(kind) {
+  state.dirty[kind] = true;
+  clearTimeout(state.saveTimers[kind]);
+  const ind = $(kind + "-saved");
+  ind.textContent = "editing…";
+  state.saveTimers[kind] = setTimeout(() => saveRevision(kind), 700);
+}
+
+async function saveRevision(kind) {
+  const id = state.currentId;
+  if (!id) return;
+  const text = $(kind + "-text").value;
+  const ind = $(kind + "-saved");
+  try {
+    await api("/api/recordings/" + id + "/" + kind, { method: "PUT", body: JSON.stringify({ text }) });
+    ind.textContent = "saved ✓";
+    if (state.currentDetail) state.currentDetail[kind] = text;
+  } catch (e) { ind.textContent = "save failed: " + e.message; }
+}
+
+// ---- approve / delete ------------------------------------------------------
+
+async function approve() {
+  const id = state.currentId;
+  if (!id) return;
+  // Flush pending edits — but ONLY for layers the user actually edited, so approving after
+  // correcting just the Verbatim layer never fabricates an Editorial revision from stale prefill.
+  clearTimeout(state.saveTimers.verbatim); clearTimeout(state.saveTimers.editorial);
+  if (state.dirty.verbatim) await saveRevision("verbatim");
+  if (state.dirty.editorial) await saveRevision("editorial");
+
+  const layer = $("approve-layer").value;
+  let text;
+  if (layer === "raw") text = (state.currentDetail && state.currentDetail.raw_text) || "";
+  else if (layer === "verbatim") text = $("verbatim-text").value;
+  else text = $("editorial-text").value;
+
+  if (!text.trim()) { toast("Nothing to send — the text is empty."); return; }
+  try {
+    const r = await api("/api/recordings/" + id + "/approve", {
+      method: "POST",
+      body: JSON.stringify({ text, source_layer: layer }),
+    });
+    toast(r.copied ? "Copied to clipboard ✓  (saved to " + r.file + ")" : "Saved to " + r.file + " (clipboard unavailable)");
+    await refreshList();
+    openRecording(id, true);
+    loadCorrections(); // a verbatim correction may have just been learned
+  } catch (e) { toast("Approve failed: " + e.message); }
+}
+
+async function deleteAudio() {
+  const id = state.currentId;
+  if (!id) return;
+  try { await api("/api/recordings/" + id + "/audio", { method: "DELETE" }); toast("Audio deleted (transcript kept)."); refreshList(); }
+  catch (e) { toast("Delete failed: " + e.message); }
+}
+
+async function deleteRecording() {
+  const id = state.currentId;
+  if (!id) return;
+  if (!confirm("Delete this recording and all its transcripts?")) return;
+  try {
+    await api("/api/recordings/" + id, { method: "DELETE" });
+    $("review-panel").classList.add("hidden");
+    state.currentId = null; state.currentDetail = null;
+    refreshList();
+  } catch (e) { toast("Delete failed: " + e.message); }
+}
+
+async function retryRec(id) {
+  try { await api("/api/recordings/" + id + "/retry", { method: "POST" }); openRecording(id, true); refreshList(); }
+  catch (e) { toast("Retry failed: " + e.message); }
+}
+window.retryRec = retryRec;
+window.playSeg = playSeg;
+
+// ---- personal memory -------------------------------------------------------
+
+async function loadGlossary() {
+  let terms;
+  try { terms = await api("/api/glossary"); } catch (_) { return; }
+  const ul = $("glossary-list");
+  ul.innerHTML = "";
+  terms.forEach((t) => {
+    const li = document.createElement("li");
+    const aliases = (t.aliases || []).length ? " (" + t.aliases.map(esc).join(", ") + ")" : "";
+    li.innerHTML = "<span><b>" + esc(t.canonical) + "</b>" + aliases + "</span>";
+    const rm = document.createElement("button");
+    rm.className = "rm";
+    rm.textContent = "✕";
+    rm.title = "remove";
+    rm.onclick = () => removeTerm(t.canonical);
+    li.appendChild(rm);
+    ul.appendChild(li);
+  });
+}
+
+async function addTerm() {
+  const canonical = $("gloss-canonical").value.trim();
+  if (!canonical) return;
+  const aliases = $("gloss-aliases").value.split(",").map((s) => s.trim()).filter(Boolean);
+  try {
+    await api("/api/glossary", { method: "POST", body: JSON.stringify({ canonical, aliases }) });
+    $("gloss-canonical").value = "";
+    $("gloss-aliases").value = "";
+    loadGlossary();
+  } catch (e) { toast("Add failed: " + e.message); }
+}
+
+async function removeTerm(canonical) {
+  try {
+    await api("/api/glossary/remove", { method: "POST", body: JSON.stringify({ canonical }) });
+    loadGlossary();
+  } catch (e) { toast("Remove failed: " + e.message); }
+}
+
+async function loadCorrections() {
+  let corr;
+  try { corr = await api("/api/corrections"); } catch (_) { return; }
+  const ul = $("corrections-list");
+  $("corrections-empty").classList.toggle("hidden", corr.length > 0);
+  ul.innerHTML = "";
+  corr.forEach((c) => {
+    const li = document.createElement("li");
+    li.innerHTML =
+      '<span class="mono">' + esc(c.recognized) +
+      ' <span class="arrow">→</span> ' + esc(c.corrected) +
+      ' <span class="count">' + c.count + "×</span></span>";
+    const rm = document.createElement("button");
+    rm.className = "rm";
+    rm.textContent = "✕";
+    rm.title = "forget";
+    rm.onclick = () => forgetCorrection(c.recognized);
+    li.appendChild(rm);
+    ul.appendChild(li);
+  });
+}
+
+async function forgetCorrection(recognized) {
+  try {
+    await api("/api/corrections/forget", { method: "POST", body: JSON.stringify({ recognized }) });
+    loadCorrections();
+  } catch (e) { toast("Forget failed: " + e.message); }
+}
+
+async function loadMarkers() {
+  try {
+    state.markers = await api("/api/markers");
+    $("markers-text").value = state.markers.join("\n");
+  } catch (_) {}
+}
+
+async function saveMarkers() {
+  const markers = $("markers-text").value.split("\n").map((s) => s.trim()).filter(Boolean);
+  try {
+    await api("/api/markers", { method: "PUT", body: JSON.stringify({ markers }) });
+    state.markers = markers;
+    $("markers-saved").textContent = "saved ✓";
+    setTimeout(() => ($("markers-saved").textContent = ""), 2000);
+    updateMarkerHint();
+  } catch (e) { toast("Save failed: " + e.message); }
+}
+
+function loadMemory() {
+  loadGlossary();
+  loadCorrections();
+  loadMarkers();
+}
+
+// ---- think-aloud structuring ------------------------------------------------
+
+// Normalized contains-check, mirroring the server's word-core matching closely enough for a hint.
+function normalizeForMarker(s) {
+  return (" " + (s || "").toLowerCase().replace(/[.,!?;:"'()]/g, " ").replace(/\s+/g, " ").trim() + " ");
+}
+
+function textHasMarker(text) {
+  const t = normalizeForMarker(text);
+  return (state.markers || []).some((m) => {
+    const n = normalizeForMarker(m);
+    return n.trim() && t.includes(n);
+  });
+}
+
+function updateMarkerHint() {
+  const hint = $("marker-hint");
+  const text = $("editorial-text").value;
+  if (textHasMarker(text)) {
+    hint.textContent = "marker detected — Structure will split context from request";
+    hint.classList.add("found");
+  } else {
+    hint.textContent = "no marker phrase in this text";
+    hint.classList.remove("found");
+  }
+}
+
+// Replace the Editorial box with the structured context/request draft (explicit action; the user
+// reviews and can still edit — nothing is reformatted invisibly at handoff).
+async function structureEditorial() {
+  const text = $("editorial-text").value;
+  if (!text.trim()) { toast("Editorial text is empty."); return; }
+  try {
+    const r = await api("/api/structure", { method: "POST", body: JSON.stringify({ text }) });
+    if (!r.found) { toast("No marker phrase found — say e.g. “so what I want you to do”."); return; }
+    $("editorial-text").value = r.structured.draft;
+    scheduleSave("editorial");
+    toast("Structured at “" + r.structured.marker + "” — review the split, then approve.");
+  } catch (e) { toast("Structure failed: " + e.message); }
+}
+
+// ---- ux: tabs, find/replace, keyboard --------------------------------------
+
+function switchTab(name) {
+  document.querySelectorAll(".tab").forEach((t) => t.classList.toggle("active", t.dataset.tab === name));
+  document.querySelectorAll(".tab-pane").forEach((p) => p.classList.remove("active"));
+  const pane = $("tab-" + name);
+  if (pane) pane.classList.add("active");
+  $("find-bar").classList.toggle("hidden", name === "raw");
+  if (name === "editorial") updateMarkerHint();
+}
+
+function activeEditorKind() {
+  const active = document.querySelector(".tab.active");
+  const name = active ? active.dataset.tab : "raw";
+  return name === "verbatim" || name === "editorial" ? name : null;
+}
+
+function updateFindCount() {
+  const kind = activeEditorKind();
+  const find = $("find-input").value;
+  if (!kind || !find) { $("find-count").textContent = ""; return; }
+  const c = $(kind + "-text").value.split(find).length - 1;
+  $("find-count").textContent = c + " match" + (c === 1 ? "" : "es");
+}
+
+function replaceAll() {
+  const kind = activeEditorKind();
+  if (!kind) return;
+  const find = $("find-input").value;
+  if (!find) return;
+  const ta = $(kind + "-text");
+  const parts = ta.value.split(find);
+  const count = parts.length - 1;
+  if (count > 0) {
+    ta.value = parts.join($("replace-input").value);
+    scheduleSave(kind); // mark dirty + autosave (programmatic .value doesn't fire oninput)
+  }
+  $("find-count").textContent = count + " replaced";
+}
+
+// Apply a learned-correction suggestion: replace whole-word (core-matched) occurrences of the
+// recognized word with the correction in the Verbatim editor. Never touches raw; you review the result.
+function applySuggestion(recognized, replacement) {
+  switchTab("verbatim");
+  const ta = $("verbatim-text");
+  const key = (recognized || "").toLowerCase();
+  let applied = 0;
+  ta.value = ta.value
+    .split(/(\s+)/)
+    .map((p) => {
+      const m = p.match(/^([.,!?;:"'()]*)(.*?)([.,!?;:"'()]*)$/);
+      if (m && m[2].toLowerCase() === key) { applied++; return m[1] + replacement + m[3]; }
+      return p;
+    })
+    .join("");
+  if (applied) {
+    scheduleSave("verbatim");
+    toast("Applied " + applied + "× : " + recognized + " → " + replacement);
+  } else {
+    toast("'" + recognized + "' not found in the Verbatim text");
+  }
+}
+
+function onKey(e) {
+  const t = e.target;
+  const typing = t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA");
+  // Ctrl/Cmd+Enter approves even while typing in the editor.
+  if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
+    if (!$("review-body").classList.contains("hidden")) { e.preventDefault(); approve(); }
+    return;
+  }
+  if (typing) return;
+  if (e.key === "r" || e.key === "R") { e.preventDefault(); state.recording ? stopRecording() : startRecording(); }
+  else if ((e.key === "p" || e.key === "P") && state.recording) { e.preventDefault(); togglePause(); }
+  else if (e.key === "Escape") {
+    if (state.recording) cancelRecording();
+    else { $("review-panel").classList.add("hidden"); state.currentId = null; state.currentDetail = null; }
+  }
+  else if (e.key === "1") switchTab("raw");
+  else if (e.key === "2") switchTab("verbatim");
+  else if (e.key === "3") switchTab("editorial");
+}
+
+// ---- wiring ----------------------------------------------------------------
+
+function init() {
+  $("record-btn").onclick = () => (state.recording ? stopRecording() : startRecording());
+  $("pause-btn").onclick = togglePause;
+  $("cancel-btn").onclick = cancelRecording;
+  $("import-file").addEventListener("change", (e) => { importFile(e.target.files[0]); e.target.value = ""; });
+  $("replace-all-btn").onclick = replaceAll;
+  $("find-input").addEventListener("input", updateFindCount);
+  document.addEventListener("keydown", onKey);
+  $("close-review").onclick = () => { $("review-panel").classList.add("hidden"); state.currentId = null; state.currentDetail = null; };
+  $("approve-btn").onclick = approve;
+  $("delete-audio-btn").onclick = deleteAudio;
+  $("delete-btn").onclick = deleteRecording;
+  $("verbatim-text").oninput = () => scheduleSave("verbatim");
+  $("editorial-text").oninput = () => { scheduleSave("editorial"); updateMarkerHint(); };
+  $("structure-btn").onclick = structureEditorial;
+  $("markers-save-btn").onclick = saveMarkers;
+  document.querySelectorAll(".tab").forEach((tab) => {
+    tab.onclick = () => switchTab(tab.dataset.tab);
+  });
+
+  $("gloss-add-btn").onclick = addTerm;
+  $("gloss-canonical").addEventListener("keydown", (e) => { if (e.key === "Enter") addTerm(); });
+  $("gloss-aliases").addEventListener("keydown", (e) => { if (e.key === "Enter") addTerm(); });
+  $("memory-panel").addEventListener("toggle", () => { if ($("memory-panel").open) loadMemory(); });
+
+  loadStatus();
+  loadDevices();
+  refreshList();
+  loadMemory();
+  setInterval(refreshList, 1500);
+}
+
+init();
