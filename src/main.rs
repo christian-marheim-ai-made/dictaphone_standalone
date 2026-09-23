@@ -15,7 +15,7 @@ use tracing_subscriber::EnvFilter;
 
 use dictaphone_core::audio::{analysis, wav};
 use dictaphone_core::bench;
-use dictaphone_core::build_transcriber;
+use dictaphone_core::build_engines;
 use dictaphone_core::config::Config;
 use dictaphone_core::engine::TranscribeOpts;
 use dictaphone_core::jobs::manager::JobManager;
@@ -71,8 +71,18 @@ async fn main() -> anyhow::Result<()> {
         return run_oneshot(&config, Path::new(path));
     }
     if args.get(1).map(String::as_str) == Some("bench") {
-        let dir = args.get(2).context("usage: dictaphone bench <corpus-dir>")?;
-        return bench::run_bench(&config, Path::new(dir));
+        // dictaphone bench <corpus-dir> [--lang en|no|nn] [--model <ggml-file>]...
+        let mut models = Vec::new();
+        while let Some(i) = args.iter().position(|a| a == "--model") {
+            let m = args.get(i + 1).cloned().context("usage: --model <ggml-file>")?;
+            models.push(PathBuf::from(m));
+            args.drain(i..=i + 1);
+        }
+        let dir = args
+            .get(2)
+            .context("usage: dictaphone bench <corpus-dir> [--lang en|no|nn] [--model <ggml-file>]...")?;
+        let opts = bench::BenchOptions { language: config.language, models };
+        return bench::run_bench(&config, Path::new(dir), &opts);
     }
     if args.get(1).map(String::as_str) == Some("bench-record") {
         let dir = args.get(2).context("usage: dictaphone bench-record <dir> [prompts-file]")?;
@@ -103,18 +113,20 @@ async fn main() -> anyhow::Result<()> {
     }
     let memory = Arc::new(memory::MemoryStore::open(config.memory_path.clone())?);
 
-    let transcriber = build_transcriber(&config);
+    let engines = Arc::new(build_engines(&config));
     // What a recording in the default language would run with (the status badge shows this).
     let mut default_glossary = config.glossary.clone();
     default_glossary.extend(memory.prompt_terms());
-    let engine_info = transcriber.describe(&TranscribeOpts {
+    let default_model = engines.for_language(config.language);
+    let mut engine_info = default_model.engine.describe(&TranscribeOpts {
         language: config.language,
         glossary: default_glossary,
         timeout: Duration::from_secs(config.transcribe_timeout_secs),
         work_dir: config.data_dir.clone(),
     });
+    engine_info.model_id = Some(default_model.id.clone());
 
-    let jobs = JobManager::new(store.clone(), transcriber, config.clone(), memory.clone());
+    let jobs = JobManager::new(store.clone(), engines.clone(), config.clone(), memory.clone());
     // Resume anything left mid-flight by a previous run.
     jobs.recover_incomplete();
 
@@ -159,7 +171,9 @@ async fn main() -> anyhow::Result<()> {
 
 /// Transcribe a single WAV and print the result — headless one-shot mode + real-engine smoke test.
 fn run_oneshot(config: &Config, wav_path: &Path) -> anyhow::Result<()> {
-    let transcriber = build_transcriber(config);
+    let engines = build_engines(config);
+    let model = engines.for_language(config.engine_language());
+    let transcriber = model.engine.clone();
     let work = std::env::temp_dir().join(format!("dictaphone-oneshot-{}", std::process::id()));
     let opts = TranscribeOpts {
         language: config.engine_language(),
@@ -168,7 +182,7 @@ fn run_oneshot(config: &Config, wav_path: &Path) -> anyhow::Result<()> {
         work_dir: work.clone(),
     };
     let info = transcriber.describe(&opts);
-    println!("engine: {} / model {} / language {}", info.name, info.model, opts.language);
+    println!("engine: {} / model {} ({}) / language {}", info.name, model.id, info.model, opts.language);
     if config.engine_kind() == "fake" {
         eprintln!("(fake engine — set DICTAPHONE_WHISPER_BIN + DICTAPHONE_WHISPER_MODEL for real transcription)");
     }

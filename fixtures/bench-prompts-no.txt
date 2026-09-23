@@ -1,40 +1,50 @@
-# Norwegian (Bokmål) benchmark prompts for `dictaphone bench-record <dir> fixtures/bench-prompts-no.txt`
-# One sentence per line; `#` lines are skipped. Read each line aloud in your own dialect — the
-# reference is standard Bokmål on purpose: that is the written form the dictaphone should produce.
-# After recording, edit any <clip>.txt to what you actually said, then `dictaphone bench <dir>`.
-# Categories mirror the built-in English set: ordinary speech, Rust/tooling terms, Nordic names,
-# numbers (femten vs femti), dates, negations, quiet/fast/slow delivery, a self-correction,
-# code-switching with English tech terms, and a think-aloud marker.
+# Norwegian benchmark prompts for:
+#     dictaphone bench-record benchmark\no fixtures\bench-prompts-no.txt
+#
+# Read each line aloud the way you normally speak — in your own dialect (Bergensk). Each line is
+#     Bokmål reference || Nynorsk reference
+# for ONE recording: the recorder writes <clip>.txt (Bokmål) and <clip>.nn.txt (Nynorsk), so one
+# session scores both written forms:
+#     dictaphone bench benchmark\no --lang no --model <a.bin> --model <b.bin>
+#     dictaphone bench benchmark\no --lang nn --model <a.bin> --model <b.bin>
+# The Nynorsk lines are a close word-for-word rendering of the Bokmål line (first cut, 2026-09-23 —
+# check them). After recording, edit any reference to what you actually said, then bench.
+# `<silence>` records a silent clip: the "Teksting av Nicolai Winther" hallucination check.
+# Categories mirror the built-in English set, plus code-switching, a think-aloud marker and Bergen.
 
 # ordinary speech
-Møtet er planlagt til i morgen ettermiddag på hovedkontoret.
-Jeg tror vi bør ta en kort pause før vi fortsetter gjennomgangen.
+Møtet er planlagt til i morgen ettermiddag på hovedkontoret. || Møtet er planlagt til i morgon ettermiddag på hovudkontoret.
+Jeg tror vi bør ta en kort pause før vi fortsetter gjennomgangen. || Eg trur vi bør ta ein kort pause før vi fortset gjennomgangen.
 # Rust / async terms
-Vi bruker Tokio for async, Serde for serialisering og Axum for webserveren.
+Vi bruker Tokio for async, Serde for serialisering og Axum for webserveren. || Vi brukar Tokio for async, Serde for serialisering og Axum for webserveren.
 # tooling
-Kjør cargo clippy og cargo test før du pusher til main-branchen.
+Kjør cargo clippy og cargo test før du pusher til main-branchen. || Køyr cargo clippy og cargo test før du pushar til main-branchen.
 # library names
-Pipelinen er avhengig av Symphonia, whisper.cpp og en Silero-modell for VAD.
+Pipelinen er avhengig av Symphonia, whisper.cpp og en Silero-modell for VAD. || Pipelinen er avhengig av Symphonia, whisper.cpp og ein Silero-modell for VAD.
 # Nordic names and places
-Håkon og Sigrid reiste fra Trondheim til Göteborg forrige tirsdag.
-Bjørn møtte Åse ved Jökulsárlón på Island i fjor sommer.
+Håkon og Sigrid reiste fra Trondheim til Göteborg forrige tirsdag. || Håkon og Sigrid reiste frå Trondheim til Göteborg førre tysdag.
+Bjørn møtte Åse ved Jökulsárlón på Island i fjor sommer. || Bjørn møtte Åse ved Jökulsárlón på Island i fjor sommar.
+# Bergen (names you are likely to dictate)
+Vi møttes på Bryggen og gikk opp Fløyen før vi tok bybanen til Nesttun. || Vi møttest på Bryggen og gjekk opp Fløyen før vi tok bybanen til Nesttun.
 # numbers (careful: femten vs femti)
-Vi trenger femten servere, ikke femti, og budsjettet er tre hundre euro.
+Vi trenger femten servere, ikke femti, og budsjettet er tre hundre euro. || Vi treng femten serverar, ikkje femti, og budsjettet er tre hundre euro.
 # dates and times
-Lanseringen er den fjerde mars klokka halv ti om morgenen.
+Lanseringen er den fjerde mars klokka halv ti om morgenen. || Lanseringa er den fjerde mars klokka halv ti om morgonen.
 # negations
-Ikke deploy dette ennå; det er ikke klart, og vi kan ikke risikere nedetid.
-Verken cachen eller køen skal noen gang være tom i rushtiden.
-Jeg har aldri sett den feilen før, og ingen andre har rapportert den.
+Ikke deploy dette ennå; det er ikke klart, og vi kan ikke risikere nedetid. || Ikkje deploy dette enno; det er ikkje klart, og vi kan ikkje risikere nedetid.
+Verken cachen eller køen skal noen gang være tom i rushtiden. || Verken cachen eller køen skal nokon gong vere tom i rushtida.
+Jeg har aldri sett den feilen før, og ingen andre har rapportert den. || Eg har aldri sett den feilen før, og ingen andre har rapportert han.
 # speak QUIETLY, close to the mic
-Hold denne konfigurasjonsendringen konfidensiell inntil videre.
+Hold denne konfigurasjonsendringen konfidensiell inntil videre. || Hald denne konfigurasjonsendringa konfidensiell inntil vidare.
 # speak QUICKLY
-La oss iterere raskt, shippe fiksen, måle effekten og gå videre.
+La oss iterere raskt, shippe fiksen, måle effekten og gå videre. || La oss iterere raskt, shippe fiksen, måle effekten og gå vidare.
 # speak SLOWLY and clearly
-Hver modellkjøring lagrer modellnavn, sjekksum og alternativer.
+Hver modellkjøring lagrer modellnavn, sjekksum og alternativer. || Kvar modellkøyring lagrar modellnamn, sjekksum og alternativ.
 # self-correction, read verbatim including the correction
-Vi bør bruke Postgres, nei vent, SQLite holder for én bruker.
+Vi bør bruke Postgres, nei vent, SQLite holder for én bruker. || Vi bør bruke Postgres, nei vent, SQLite held for éin brukar.
 # code-switching: English tech terms inside Norwegian
-Åpne en pull request mot main og be om review fra teamet før merge.
-# think-aloud marker (the split point is "så det jeg vil at du skal gjøre")
-Jeg tenker høyt om cache-designet her, kanskje Redis er overkill. Så det jeg vil at du skal gjøre er å starte med et enkelt map i minnet.
+Åpne en pull request mot main og be om review fra teamet før merge. || Opne ein pull request mot main og be om review frå teamet før merge.
+# think-aloud marker (the split point is "så det jeg vil at du skal gjøre" / "så det eg vil at du skal gjere")
+Jeg tenker høyt om cache-designet her, kanskje Redis er overkill. Så det jeg vil at du skal gjøre er å starte med et enkelt map i minnet. || Eg tenkjer høgt om cache-designet her, kanskje Redis er overkill. Så det eg vil at du skal gjere er å starte med eit enkelt map i minnet.
+# silence (say nothing for ~4 s)
+<silence>

@@ -20,6 +20,11 @@ use crate::jobs::state::JobState;
 use crate::transcript::model::{Layer, RecordingMeta, VerbatimRevision};
 use crate::transcript::store::TranscriptStore;
 
+/// The registry the pipeline tests run on: one fake model serving every language.
+fn fake_engines() -> Arc<crate::engine::registry::Engines> {
+    Arc::new(crate::engine::registry::Engines::single("fake", None, Arc::new(FakeTranscriber::default())))
+}
+
 fn test_config(data_dir: std::path::PathBuf) -> Config {
     Config {
         memory_path: data_dir.join("memory.json"),
@@ -56,7 +61,7 @@ async fn fake_pipeline_end_to_end() {
     let dir = tempfile::tempdir().unwrap();
     let config = test_config(dir.path().to_path_buf());
     let store = Arc::new(TranscriptStore::open(config.recordings_dir()).unwrap());
-    let transcriber: Arc<dyn Transcriber> = Arc::new(FakeTranscriber);
+    let transcriber = fake_engines();
     let memory =
         Arc::new(crate::memory::MemoryStore::open(config.data_dir.join("memory.json")).unwrap());
     let jobs = JobManager::new(store.clone(), transcriber, config.clone(), memory);
@@ -101,7 +106,7 @@ async fn missing_audio_fails_then_retry_recovers() {
     let dir = tempfile::tempdir().unwrap();
     let config = test_config(dir.path().to_path_buf());
     let store = Arc::new(TranscriptStore::open(config.recordings_dir()).unwrap());
-    let transcriber: Arc<dyn Transcriber> = Arc::new(FakeTranscriber);
+    let transcriber = fake_engines();
     let memory =
         Arc::new(crate::memory::MemoryStore::open(config.data_dir.join("memory.json")).unwrap());
     let jobs = JobManager::new(store.clone(), transcriber, config.clone(), memory);
@@ -240,7 +245,7 @@ async fn learned_correction_surfaces_as_a_suggestion_with_replacement() {
         Arc::new(crate::memory::MemoryStore::open(config.data_dir.join("memory.json")).unwrap());
     // Teach it "workers" -> "servers"; the fake transcript contains "workers".
     memory.learn("we need more workers", "we need more servers", crate::transcript::lang::Lang::En).unwrap();
-    let transcriber: Arc<dyn Transcriber> = Arc::new(FakeTranscriber);
+    let transcriber = fake_engines();
     let jobs = JobManager::new(store.clone(), transcriber, config.clone(), memory);
 
     let id = Uuid::new_v4();
@@ -268,7 +273,7 @@ async fn near_silent_recording_skips_recognition() {
     let dir = tempfile::tempdir().unwrap();
     let config = test_config(dir.path().to_path_buf());
     let store = Arc::new(TranscriptStore::open(config.recordings_dir()).unwrap());
-    let transcriber: Arc<dyn Transcriber> = Arc::new(FakeTranscriber);
+    let transcriber = fake_engines();
     let memory =
         Arc::new(crate::memory::MemoryStore::open(config.data_dir.join("memory.json")).unwrap());
     let jobs = JobManager::new(store.clone(), transcriber, config.clone(), memory);
@@ -300,7 +305,7 @@ async fn run_fake_in(language: crate::transcript::lang::Lang) -> (RecordingMeta,
     let store = Arc::new(TranscriptStore::open(config.recordings_dir()).unwrap());
     let memory =
         Arc::new(crate::memory::MemoryStore::open(config.data_dir.join("memory.json")).unwrap());
-    let jobs = JobManager::new(store.clone(), Arc::new(FakeTranscriber), config.clone(), memory);
+    let jobs = JobManager::new(store.clone(), fake_engines(), config.clone(), memory);
 
     let id = Uuid::new_v4();
     let mut meta = RecordingMeta::new(id, "dev".into(), 16_000, 1);
@@ -394,4 +399,130 @@ fn real_speech_on_a_quiet_laptop_mic_is_not_judged_silent() {
         .collect();
     // Below 0.40 neither Silence rule can fire (plain ≥ 0.60, stock phrase ≥ 0.40).
     assert!(judged.iter().all(|&p| p < 0.40), "real speech judged as silence: {judged:?}");
+}
+
+// --- S2: a model per language, and read-only compare ---
+
+fn three_fake_models() -> Arc<crate::engine::registry::Engines> {
+    use crate::engine::registry::{Engines, RegisteredModel};
+    use crate::transcript::lang::Lang;
+    let m = |id: &str| RegisteredModel { id: id.into(), path: None, engine: Arc::new(FakeTranscriber::named(id)) };
+    Arc::new(Engines::with_models(
+        vec![m("fake-en"), m("fake-no"), m("fake-medium")],
+        &std::collections::BTreeMap::from([(Lang::No, "fake-no".to_string()), (Lang::Nn, "fake-no".to_string())]),
+    ))
+}
+
+async fn ready_recording(
+    store: &Arc<TranscriptStore>,
+    jobs: &JobManager,
+    language: crate::transcript::lang::Lang,
+) -> Uuid {
+    let id = Uuid::new_v4();
+    let mut meta = RecordingMeta::new(id, "dev".into(), 16_000, 1);
+    meta.language = language;
+    meta.state = JobState::Recorded;
+    store.save_meta(&meta).unwrap();
+    wav::write_wav_pcm16(&store.audio_path(id), &vec![0.05f32; 16_000 * 11]).unwrap();
+    jobs.enqueue(id);
+    assert!(wait_for(store, id, JobState::ReadyForReview, 15_000).await);
+    id
+}
+
+#[tokio::test]
+async fn each_language_is_transcribed_by_its_own_model() {
+    use crate::transcript::lang::Lang;
+    let dir = tempfile::tempdir().unwrap();
+    let config = test_config(dir.path().to_path_buf());
+    let store = Arc::new(TranscriptStore::open(config.recordings_dir()).unwrap());
+    let memory = Arc::new(crate::memory::MemoryStore::open(config.data_dir.join("memory.json")).unwrap());
+    let jobs = JobManager::new(store.clone(), three_fake_models(), config.clone(), memory);
+
+    for (lang, want) in [(Lang::En, "fake-en"), (Lang::No, "fake-no"), (Lang::Nn, "fake-no")] {
+        let id = ready_recording(&store, &jobs, lang).await;
+        let engine = store.get_meta(id).unwrap().engine.unwrap();
+        assert_eq!(engine.model_id.as_deref(), Some(want), "{lang}");
+        assert_eq!(engine.model, want, "{lang}: the model that ran is the one recorded");
+        assert_eq!(store.read_raw(id).unwrap().unwrap().engine.model_id.as_deref(), Some(want));
+    }
+}
+
+async fn wait_compare(jobs: &JobManager, id: Uuid) {
+    for _ in 0..300 {
+        if jobs.comparing(id).is_empty() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("compare did not finish");
+}
+
+/// ISOLATION ROW (S2): comparing writes alternates and NOTHING else — RAW, the Verbatim revision,
+/// the flags, the learned pairs and the voice memory file are byte-for-byte what they were.
+#[tokio::test]
+async fn compare_adds_alternates_and_touches_nothing_else() {
+    use crate::transcript::lang::Lang;
+    let dir = tempfile::tempdir().unwrap();
+    let config = test_config(dir.path().to_path_buf());
+    let store = Arc::new(TranscriptStore::open(config.recordings_dir()).unwrap());
+    let memory_path = config.data_dir.join("memory.json");
+    let memory = Arc::new(crate::memory::MemoryStore::open(memory_path.clone()).unwrap());
+    let jobs = JobManager::new(store.clone(), three_fake_models(), config.clone(), memory.clone());
+
+    let id = ready_recording(&store, &jobs, Lang::No).await;
+    let raw = store.read_raw(id).unwrap().unwrap();
+    let verbatim = raw.text().replace("arbeidere", "servere");
+    store.write_verbatim(id, &VerbatimRevision { text: verbatim.clone(), updated_at: Utc::now() }).unwrap();
+    let mut meta = store.get_meta(id).unwrap();
+    meta.learned = memory.relearn(&raw.text(), &verbatim, Lang::No, &[]).unwrap();
+    store.save_meta(&meta).unwrap();
+
+    let snap = |name: &str| std::fs::read(store.dir(id).join(name)).unwrap();
+    let (raw_before, verbatim_before, meta_before) = (snap("raw.json"), snap("verbatim.json"), snap("meta.json"));
+    let memory_before = std::fs::read(&memory_path).unwrap();
+
+    let queued = jobs.compare(id, None).expect("two other models to compare with");
+    assert_eq!(queued, vec!["fake-en".to_string(), "fake-medium".to_string()], "every model but RAW's own");
+    wait_compare(&jobs, id).await;
+
+    let alts = store.read_alternates(id).unwrap();
+    assert_eq!(alts.iter().map(|a| a.model_id.as_str()).collect::<Vec<_>>(), vec!["fake-en", "fake-medium"]);
+    for a in &alts {
+        let t = a.transcript.as_ref().expect("alternate transcript");
+        assert_eq!(t.engine.model, a.model_id, "each alternate comes from its own model");
+        assert_eq!(a.language, Lang::No, "in the recording's language");
+        assert!(a.error.is_none());
+    }
+    assert_eq!(snap("raw.json"), raw_before, "RAW untouched");
+    assert_eq!(snap("verbatim.json"), verbatim_before, "Verbatim untouched");
+    assert_eq!(snap("meta.json"), meta_before, "meta (flags, learned, state) untouched");
+    assert_eq!(std::fs::read(&memory_path).unwrap(), memory_before, "voice memory untouched");
+    assert!(!store.dir(id).join("alt").join("work-fake-en").exists(), "comparison scratch space is cleaned up");
+}
+
+#[tokio::test]
+async fn compare_refuses_what_it_cannot_do() {
+    use crate::transcript::lang::Lang;
+    let dir = tempfile::tempdir().unwrap();
+    let config = test_config(dir.path().to_path_buf());
+    let store = Arc::new(TranscriptStore::open(config.recordings_dir()).unwrap());
+    let memory = Arc::new(crate::memory::MemoryStore::open(config.data_dir.join("memory.json")).unwrap());
+
+    // One model only: nothing to compare with.
+    let single = JobManager::new(store.clone(), fake_engines(), config.clone(), memory.clone());
+    let id = ready_recording(&store, &single, Lang::En).await;
+    assert!(single.compare(id, None).unwrap_err().contains("no other model"));
+
+    // Not transcribed yet.
+    let jobs = JobManager::new(store.clone(), three_fake_models(), config.clone(), memory);
+    let mut m = store.get_meta(id).unwrap();
+    m.state = JobState::Transcribing;
+    store.save_meta(&m).unwrap();
+    assert!(jobs.compare(id, None).unwrap_err().contains("not transcribed"));
+
+    // Audio deleted.
+    m.state = JobState::ReadyForReview;
+    store.save_meta(&m).unwrap();
+    store.delete_audio(id).unwrap();
+    assert!(jobs.compare(id, None).unwrap_err().contains("audio was deleted"));
 }

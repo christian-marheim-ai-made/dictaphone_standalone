@@ -17,7 +17,7 @@ use serde::Serialize;
 use uuid::Uuid;
 
 use crate::transcript::model::{
-    EditorialRevision, RawTranscript, RecordingMeta, VerbatimRevision,
+    Alternate, EditorialRevision, RawTranscript, RecordingMeta, VerbatimRevision,
 };
 
 pub struct TranscriptStore {
@@ -113,6 +113,37 @@ impl TranscriptStore {
 
     pub fn read_editorial(&self, id: Uuid) -> Result<Option<EditorialRevision>> {
         read_json_opt(&self.dir(id).join("editorial.json"))
+    }
+
+    /// Save one compare result as `alt/<model_id>.json` (replacing that model's previous one).
+    pub fn write_alternate(&self, id: Uuid, alt: &Alternate) -> Result<()> {
+        let dir = self.dir(id).join("alt");
+        std::fs::create_dir_all(&dir)?;
+        write_json_atomic(&dir.join(format!("{}.json", crate::config::sanitize_id(&alt.model_id))), alt)
+    }
+
+    /// Every saved compare result for a recording, by model id. Unreadable files are skipped (and
+    /// logged) so one bad file cannot hide the others.
+    pub fn read_alternates(&self, id: Uuid) -> Result<Vec<Alternate>> {
+        let dir = self.dir(id).join("alt");
+        let entries = match std::fs::read_dir(&dir) {
+            Ok(e) => e,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(e) => return Err(e).with_context(|| format!("reading {}", dir.display())),
+        };
+        let mut out: Vec<Alternate> = Vec::new();
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().map(|x| x == "json").unwrap_or(false) {
+                match read_json_opt::<Alternate>(&path) {
+                    Ok(Some(a)) => out.push(a),
+                    Ok(None) => {}
+                    Err(e) => tracing::warn!(path = %path.display(), error = %e, "skipping unreadable alternate"),
+                }
+            }
+        }
+        out.sort_by(|a, b| a.model_id.cmp(&b.model_id));
+        Ok(out)
     }
 
     /// Delete just the audio (retention: drop the private audio after approval, keep the text).

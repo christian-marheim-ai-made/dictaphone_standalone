@@ -87,6 +87,7 @@
           <button class="tab active" data-tab="raw">Raw</button>
           <button class="tab" data-tab="verbatim">Verbatim (fix mishearings)</button>
           <button class="tab" data-tab="editorial">Editorial (rewrite)</button>
+          <button class="tab" data-tab="models">Models (compare)</button>
         </div>
 
         <div id="find-bar" class="find-bar hidden">
@@ -124,6 +125,17 @@
           </div>
           <textarea id="editorial-text" class="editor" spellcheck="true"></textarea>
           <div class="save-row"><span id="editorial-saved" class="saved-indicator"></span></div>
+        </div>
+
+        <!-- MODELS: read-only alternates of the same audio -->
+        <div id="tab-models" class="tab-pane">
+          <p class="hint">The same audio through the other models, side by side. <b>Read-only</b>: nothing
+            here changes Raw, your edits or the voice memory. Words that differ from Raw are marked.</p>
+          <div class="compare-row">
+            <button id="compare-btn" class="btn">⇄ Compare with the other models</button>
+            <span id="compare-status" class="hint"></span>
+          </div>
+          <div id="compare-list" class="compare-list"></div>
         </div>
 
         <!-- Approve bar -->

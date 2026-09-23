@@ -7,8 +7,13 @@
 //!
 //! Each transition is persisted to `meta.json` immediately, so a crash leaves a recording in a known
 //! state that the UI can show (and a `Failed` job can be retried).
+//!
+//! The model comes from the engine registry by the recording's language (S2). **Compare** jobs
+//! transcribe a finished recording's audio with other models into read-only alternates — they share
+//! the same one-at-a-time permit and never touch RAW, the revisions, the flags or the voice memory.
 
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use chrono::Utc;
@@ -17,30 +22,45 @@ use uuid::Uuid;
 
 use crate::audio::{analysis, wav};
 use crate::config::Config;
-use crate::engine::{TranscribeOpts, Transcriber};
+use crate::engine::registry::Engines;
+use crate::engine::TranscribeOpts;
 use crate::jobs::state::JobState;
 use crate::memory::MemoryStore;
 use crate::transcript::flags::compute_flags;
-use crate::transcript::model::{FlagKind, RawTranscript, ReviewFlag};
+use crate::transcript::lang::Lang;
+use crate::transcript::model::{Alternate, FlagKind, RawTranscript, ReviewFlag};
 use crate::transcript::store::TranscriptStore;
 
 #[derive(Clone)]
 pub struct JobManager {
     store: Arc<TranscriptStore>,
-    transcriber: Arc<dyn Transcriber>,
+    engines: Arc<Engines>,
     config: Config,
     memory: Arc<MemoryStore>,
     sem: Arc<Semaphore>,
+    /// Models still being compared, per recording (shown by the page while it waits).
+    comparing: Arc<Mutex<HashMap<Uuid, Vec<String>>>>,
 }
 
 impl JobManager {
     pub fn new(
         store: Arc<TranscriptStore>,
-        transcriber: Arc<dyn Transcriber>,
+        engines: Arc<Engines>,
         config: Config,
         memory: Arc<MemoryStore>,
     ) -> Self {
-        JobManager { store, transcriber, config, memory, sem: Arc::new(Semaphore::new(1)) }
+        JobManager {
+            store,
+            engines,
+            config,
+            memory,
+            sem: Arc::new(Semaphore::new(1)),
+            comparing: Arc::new(Mutex::new(HashMap::new())),
+        }
+    }
+
+    pub fn engines(&self) -> &Arc<Engines> {
+        &self.engines
     }
 
     /// Queue a freshly-recorded recording for processing. Returns immediately; the work runs on a
@@ -94,22 +114,27 @@ impl JobManager {
         }
     }
 
-    async fn run(&self, id: Uuid) -> anyhow::Result<()> {
-        // The recording's own language drives the recognizer, the prompt, the flags and the
-        // suggestions (never auto-detected; records from before languages existed are English).
-        let language = self.store.get_meta(id).map(|m| m.language).unwrap_or_default();
-        let pack = language.pack();
-
-        // Bias the recognizer with the built-in defaults plus the user's personal glossary.
-        let mut prompt_glossary = self.config.glossary.clone();
-        prompt_glossary.extend(self.memory.prompt_terms());
-        let opts = TranscribeOpts {
+    /// Recognition options for a recording in `language`: the built-in glossary plus the owner's.
+    fn opts_for(&self, id: Uuid, language: Lang) -> TranscribeOpts {
+        let mut glossary = self.config.glossary.clone();
+        glossary.extend(self.memory.prompt_terms());
+        TranscribeOpts {
             language,
-            glossary: prompt_glossary,
+            glossary,
             timeout: Duration::from_secs(self.config.transcribe_timeout_secs),
             work_dir: self.store.dir(id),
-        };
-        tracing::info!(%id, %language, glossary_terms = opts.glossary.len(), "job: start");
+        }
+    }
+
+    async fn run(&self, id: Uuid) -> anyhow::Result<()> {
+        // The recording's own language drives the model, the prompt, the flags and the suggestions
+        // (never auto-detected; records from before languages existed are English).
+        let language = self.store.get_meta(id).map(|m| m.language).unwrap_or_default();
+        let pack = language.pack();
+        let model = self.engines.for_language(language);
+        let (model_id, transcriber) = (model.id.clone(), model.engine.clone());
+        let opts = self.opts_for(id, language);
+        tracing::info!(%id, %language, model = %model_id, glossary_terms = opts.glossary.len(), "job: start");
 
         // --- Normalize: load canonical audio + quality report ---
         self.set_state(id, JobState::Normalizing);
@@ -127,7 +152,8 @@ impl JobManager {
         // If the audio is essentially silent, don't waste a recognition pass on it (PLAN §5):
         // produce an empty transcript + one explanatory flag and go straight to review.
         if quality.near_silent {
-            let engine = self.transcriber.describe(&opts);
+            let mut engine = transcriber.describe(&opts);
+            engine.model_id = Some(model_id.clone());
             let raw = RawTranscript { engine: engine.clone(), segments: Vec::new(), created_at: Utc::now() };
             self.store.write_raw(id, &raw)?;
             if let Some(mut meta) = self.store.get_meta(id) {
@@ -154,13 +180,13 @@ impl JobManager {
         let _permit = self.sem.acquire().await.expect("semaphore closed");
         self.set_state(id, JobState::Transcribing);
 
-        let transcriber = self.transcriber.clone();
         let ap = audio_path.clone();
         let started = Instant::now();
         let mut raw = tokio::task::spawn_blocking(move || transcriber.transcribe(&ap, &opts))
             .await??;
         let transcribe_ms = started.elapsed().as_millis() as i64;
         drop(_permit);
+        raw.engine.model_id = Some(model_id.clone());
 
         // --- Post-process: audio-derived silence signal + review flags ---
         self.set_state(id, JobState::PostProcessing);
@@ -198,7 +224,110 @@ impl JobManager {
             meta.failure_reason = None;
             self.store.save_meta(&meta)?;
         }
-        tracing::info!(%id, ms = transcribe_ms, "transcript ready");
+        tracing::info!(%id, model = %model_id, ms = transcribe_ms, "transcript ready");
         Ok(())
+    }
+
+    // --- compare (read-only alternates) ---
+
+    /// The models still being compared for this recording.
+    pub fn comparing(&self, id: Uuid) -> Vec<String> {
+        self.comparing.lock().unwrap().get(&id).cloned().unwrap_or_default()
+    }
+
+    /// Queue transcriptions of a finished recording by other models. `models` names them; `None`
+    /// means every model except the one that produced RAW. Returns the models queued, or a
+    /// user-facing reason why nothing can be compared.
+    pub fn compare(&self, id: Uuid, models: Option<Vec<String>>) -> Result<Vec<String>, String> {
+        let meta = self.store.get_meta(id).ok_or_else(|| "recording not found".to_string())?;
+        if !matches!(meta.state, JobState::ReadyForReview | JobState::Approved) {
+            return Err("the recording is not transcribed yet".into());
+        }
+        if !self.store.audio_path(id).exists() {
+            return Err("the audio was deleted; there is nothing to compare".into());
+        }
+        let primary = meta.engine.as_ref().and_then(|e| e.model_id.clone());
+        let targets: Vec<String> = match models {
+            Some(list) => list.into_iter().filter(|m| self.engines.get(m).is_some()).collect(),
+            None => self.engines.ids().into_iter().filter(|m| Some(m) != primary.as_ref()).collect(),
+        };
+        if targets.is_empty() {
+            return Err("there is no other model to compare with".into());
+        }
+        {
+            let mut pending = self.comparing.lock().unwrap();
+            let entry = pending.entry(id).or_default();
+            if !entry.is_empty() {
+                return Err("a comparison is already running for this recording".into());
+            }
+            *entry = targets.clone();
+        }
+        tracing::info!(%id, language = %meta.language, models = ?targets, "compare: queued");
+
+        let this = self.clone();
+        let language = meta.language;
+        let queued = targets.clone();
+        tokio::spawn(async move {
+            for model_id in queued {
+                let alt = this.compare_one(id, &model_id, language).await;
+                if let Err(e) = this.store.write_alternate(id, &alt) {
+                    tracing::warn!(%id, model = %model_id, error = %e, "compare: could not save the alternate");
+                }
+                if let Some(list) = this.comparing.lock().unwrap().get_mut(&id) {
+                    list.retain(|m| m != &model_id);
+                }
+            }
+            this.comparing.lock().unwrap().remove(&id);
+        });
+        Ok(targets)
+    }
+
+    async fn compare_one(&self, id: Uuid, model_id: &str, language: Lang) -> Alternate {
+        let started = Instant::now();
+        let result: anyhow::Result<RawTranscript> = async {
+            let model = self
+                .engines
+                .get(model_id)
+                .ok_or_else(|| anyhow::anyhow!("unknown model {model_id}"))?;
+            let transcriber = model.engine.clone();
+            // A scratch work dir per model: the CLI writes its JSON and run log there, and RAW's own
+            // run log in the recording dir must not be overwritten by a comparison run.
+            let work = self.store.dir(id).join("alt").join(format!("work-{model_id}"));
+            std::fs::create_dir_all(&work)?;
+            let mut opts = self.opts_for(id, language);
+            opts.work_dir = work.clone();
+            let audio = self.store.audio_path(id);
+            let _permit = self.sem.acquire().await.expect("semaphore closed");
+            let mut raw = tokio::task::spawn_blocking(move || transcriber.transcribe(&audio, &opts)).await??;
+            let _ = std::fs::remove_dir_all(&work);
+            raw.engine.model_id = Some(model_id.to_string());
+            Ok(raw)
+        }
+        .await;
+        let ms = started.elapsed().as_millis() as i64;
+        match result {
+            Ok(raw) => {
+                tracing::info!(%id, model = %model_id, ms, "compare: alternate ready");
+                Alternate {
+                    model_id: model_id.to_string(),
+                    language,
+                    created_at: Utc::now(),
+                    transcribe_ms: Some(ms),
+                    transcript: Some(raw),
+                    error: None,
+                }
+            }
+            Err(e) => {
+                tracing::warn!(%id, model = %model_id, error = %e, "compare: model failed");
+                Alternate {
+                    model_id: model_id.to_string(),
+                    language,
+                    created_at: Utc::now(),
+                    transcribe_ms: Some(ms),
+                    transcript: None,
+                    error: Some(e.to_string()),
+                }
+            }
+        }
     }
 }

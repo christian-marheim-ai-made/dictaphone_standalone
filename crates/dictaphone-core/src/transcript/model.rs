@@ -21,6 +21,10 @@ use crate::transcript::lang::Lang;
 pub struct EngineInfo {
     pub name: String,
     pub model: String,
+    /// The registry id of the model that ran (`large-v3`, `nb-large`); absent in transcripts written
+    /// before the registry existed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_id: Option<String>,
     pub model_sha256: Option<String>,
     pub engine_version: Option<String>,
     pub flags: Vec<String>,
@@ -222,4 +226,19 @@ impl RecordingMeta {
             transcribe_ms: None,
         }
     }
+}
+
+/// A read-only transcription of the same audio by another model (compare, S2). It never replaces
+/// RAW, never becomes a revision, and never feeds the voice memory — it is there to be looked at
+/// (and, if the owner chooses, copied by hand into the Verbatim editor).
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Alternate {
+    pub model_id: String,
+    pub language: Lang,
+    pub created_at: DateTime<Utc>,
+    /// Wall-clock milliseconds the model took (for the CLI engine this includes loading it).
+    pub transcribe_ms: Option<i64>,
+    /// The model's transcript; `None` when it failed (see `error`).
+    pub transcript: Option<RawTranscript>,
+    pub error: Option<String>,
 }

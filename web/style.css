@@ -232,3 +232,16 @@ kbd { background: var(--panel-2); border: 1px solid var(--border); border-radius
 .badge-lang { color: var(--text); border-color: var(--accent); font-weight: 600; letter-spacing: 0.04em; }
 .rec-badges { display: inline-flex; gap: 4px; align-items: center; }
 .hint.warning { color: var(--warn); }
+
+/* Models (compare) tab */
+.compare-row { display: flex; align-items: center; gap: 10px; margin: 8px 0 12px; flex-wrap: wrap; }
+.compare-list { display: flex; flex-direction: column; gap: 10px; }
+.compare-card { background: var(--panel-2); border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; }
+.compare-card.primary { border-color: var(--accent); }
+.compare-card.pending { opacity: 0.7; }
+.compare-head { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; flex-wrap: wrap; }
+.compare-head .hint { margin: 0; }
+.compare-head .use-alt { margin-left: auto; padding: 3px 10px; font-size: 12px; }
+.compare-text { line-height: 1.6; }
+.compare-text.error { color: var(--danger); }
+mark.diff { background: #6b4a1f; }

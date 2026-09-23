@@ -13,6 +13,7 @@
 
 pub mod fake;
 pub mod params;
+pub mod registry;
 pub mod whisper_cli;
 
 use std::path::{Path, PathBuf};

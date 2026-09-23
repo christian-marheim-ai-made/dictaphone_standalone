@@ -19,17 +19,10 @@ pub mod transcript;
 #[cfg(test)]
 mod skeleton;
 
-use std::sync::Arc;
+pub use crate::engine::registry::Engines;
 
-use crate::config::{Config, EngineConfig};
-use crate::engine::fake::FakeTranscriber;
-use crate::engine::whisper_cli::WhisperCliTranscriber;
-use crate::engine::Transcriber;
-
-/// Build the recognition engine selected by `config` (the fake engine when no model is installed).
-pub fn build_transcriber(config: &Config) -> Arc<dyn Transcriber> {
-    match &config.engine {
-        EngineConfig::Fake => Arc::new(FakeTranscriber),
-        EngineConfig::WhisperCli(cfg) => Arc::new(WhisperCliTranscriber::new(cfg.clone())),
-    }
+/// Build the engine registry `config` describes: every configured model, and which one serves each
+/// language (the fake engine when no model is installed).
+pub fn build_engines(config: &config::Config) -> Engines {
+    Engines::from_config(config)
 }

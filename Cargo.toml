@@ -19,7 +19,7 @@ dictaphone-core = { path = "crates/dictaphone-core" }
 tokio = { version = "1", features = ["full"] }
 axum = "0.7"
 tower = "0.5"
-tower-http = { version = "0.5", features = ["fs", "trace", "cors"] }
+tower-http = { version = "0.5", features = ["fs", "trace", "cors", "set-header"] }
 
 # serialization / ids / time
 serde = { version = "1", features = ["derive"] }

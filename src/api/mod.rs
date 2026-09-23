@@ -59,6 +59,7 @@ pub fn router(state: Shared, web_dir: std::path::PathBuf) -> Router {
         .route("/api/recordings/:id/editorial", put(put_editorial))
         .route("/api/recordings/:id/approve", post(approve))
         .route("/api/recordings/:id/retry", post(retry))
+        .route("/api/recordings/:id/compare", post(compare))
         .route("/api/glossary", get(glossary_list).post(glossary_add))
         .route("/api/glossary/remove", post(glossary_remove))
         .route("/api/corrections", get(corrections_list))
@@ -67,7 +68,16 @@ pub fn router(state: Shared, web_dir: std::path::PathBuf) -> Router {
         .route("/api/structure", post(structure_preview))
         // Import allows large audio uploads, so it opts out of the default body limit.
         .route("/api/import", post(import).layer(DefaultBodyLimit::max(1024 * 1024 * 1024)))
-        .fallback_service(ServeDir::new(web_dir))
+        // The page files: always revalidated, so a browser never keeps running an old app.js after
+        // an update (without a Cache-Control header Chrome caches them heuristically).
+        .fallback_service(
+            tower::ServiceBuilder::new()
+                .layer(tower_http::set_header::SetResponseHeaderLayer::overriding(
+                    header::CACHE_CONTROL,
+                    header::HeaderValue::from_static("no-cache"),
+                ))
+                .service(ServeDir::new(web_dir)),
+        )
         .layer(TraceLayer::new_for_http())
         .with_state(state)
 }
@@ -123,6 +133,8 @@ struct StatusResp {
     /// Set when the voice-memory file could not be read at startup: where it was set aside.
     #[serde(skip_serializing_if = "Option::is_none")]
     memory_warning: Option<String>,
+    /// Every configured model: which languages it serves and how it runs.
+    models: Vec<dictaphone_core::engine::registry::ModelStatus>,
 }
 
 #[derive(Serialize)]
@@ -186,6 +198,52 @@ struct RecordingDetail {
     segments: Vec<Segment>,
     verbatim: Option<String>,
     editorial: Option<String>,
+    /// Read-only transcriptions of the same audio by other models (compare).
+    alternates: Vec<AlternateView>,
+    /// Models still being compared.
+    compare_pending: Vec<String>,
+}
+
+#[derive(Serialize)]
+struct AlternateView {
+    model_id: String,
+    language: Lang,
+    text: Option<String>,
+    /// Mean token probability over the whole transcript (0–1), when there is one.
+    avg_prob: Option<f32>,
+    transcribe_ms: Option<i64>,
+    error: Option<String>,
+    created_at: chrono::DateTime<Utc>,
+}
+
+impl From<dictaphone_core::transcript::model::Alternate> for AlternateView {
+    fn from(a: dictaphone_core::transcript::model::Alternate) -> Self {
+        let avg_prob = a.transcript.as_ref().and_then(|t| {
+            let probs: Vec<f32> = t.segments.iter().flat_map(|s| s.tokens.iter().map(|k| k.prob)).collect();
+            (!probs.is_empty()).then(|| probs.iter().sum::<f32>() / probs.len() as f32)
+        });
+        AlternateView {
+            model_id: a.model_id,
+            language: a.language,
+            text: a.transcript.as_ref().map(|t| t.text()),
+            avg_prob,
+            transcribe_ms: a.transcribe_ms,
+            error: a.error,
+            created_at: a.created_at,
+        }
+    }
+}
+
+#[derive(Deserialize, Default)]
+struct CompareReq {
+    /// Model ids to compare with; every other model when absent.
+    #[serde(default)]
+    models: Option<Vec<String>>,
+}
+
+#[derive(Serialize)]
+struct CompareResp {
+    queued: Vec<String>,
 }
 
 #[derive(Serialize)]
@@ -208,6 +266,7 @@ async fn status(State(st): State<Shared>) -> Json<StatusResp> {
         memory_warning: st.memory.quarantined().map(|q| {
             format!("The voice memory file could not be read; it was set aside as {} and a fresh memory started.", q.display())
         }),
+        models: st.jobs.engines().status(),
     })
 }
 
@@ -420,7 +479,9 @@ async fn recording_detail(
     };
     let verbatim = st.store.read_verbatim(id)?.map(|v| v.text);
     let editorial = st.store.read_editorial(id)?.map(|e| e.text);
-    Ok(Json(RecordingDetail { meta, raw_text, segments, verbatim, editorial }))
+    let alternates = st.store.read_alternates(id)?.into_iter().map(AlternateView::from).collect();
+    let compare_pending = st.jobs.comparing(id);
+    Ok(Json(RecordingDetail { meta, raw_text, segments, verbatim, editorial, alternates, compare_pending }))
 }
 
 async fn recording_audio(
@@ -478,6 +539,18 @@ async fn approve(
     meta.state = JobState::Approved;
     st.store.save_meta(&meta)?;
     Ok(Json(ApproveResp { file: approval.file, copied }))
+}
+
+/// Transcribe a finished recording with other models, as read-only alternates (S2 compare).
+async fn compare(
+    State(st): State<Shared>,
+    Path(id): Path<Uuid>,
+    body: Option<Json<CompareReq>>,
+) -> Result<Json<CompareResp>, AppError> {
+    st.store.get_meta(id).ok_or(AppError::NotFound)?;
+    let models = body.and_then(|Json(b)| b.models);
+    let queued = st.jobs.compare(id, models).map_err(AppError::Conflict)?;
+    Ok(Json(CompareResp { queued }))
 }
 
 async fn retry(State(st): State<Shared>, Path(id): Path<Uuid>) -> Result<Json<OkResp>, AppError> {

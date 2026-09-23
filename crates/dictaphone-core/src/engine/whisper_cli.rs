@@ -52,10 +52,15 @@ impl WhisperCliTranscriber {
             .unwrap_or_else(|| self.cfg.model.to_string_lossy().to_string())
     }
 
-    /// Cheap drift fingerprint (full sha256 of a multi-GB model each run is not worth it for a
-    /// single-user local tool; file size changing is a strong enough "the model changed" signal).
+    /// The model's identity for every transcript: `sha256:<hex>` when a `<model>.provenance.json`
+    /// sidecar verified the file (and its recorded size still matches), else the cheap `size:<n>`
+    /// drift fingerprint (hashing a multi-GB model on every run is not worth it).
     fn model_fingerprint(&self) -> Option<String> {
-        std::fs::metadata(&self.cfg.model).ok().map(|m| format!("size:{}", m.len()))
+        let size = std::fs::metadata(&self.cfg.model).ok()?.len();
+        Some(match sidecar_sha256(&self.cfg.model, size) {
+            Some(hex) => format!("sha256:{hex}"),
+            None => format!("size:{size}"),
+        })
     }
 
     /// The version the binary reports about itself, in the format transcripts have always carried
@@ -78,6 +83,7 @@ impl WhisperCliTranscriber {
         EngineInfo {
             name: "whisper.cpp".to_string(),
             model: self.model_name(),
+            model_id: None,
             model_sha256: self.model_fingerprint(),
             engine_version: Some(self.engine_version()),
             flags: params.display(),
@@ -101,6 +107,20 @@ impl WhisperCliTranscriber {
         args.push(wav_path.as_os_str().to_owned());
         args
     }
+}
+
+/// The verified sha256 recorded in `<model>.provenance.json` (the sidecar format of
+/// `D:\dictaphone\models` and `D:\CodingModels`), if the sidecar says PASS and its byte count still
+/// matches the file.
+pub fn sidecar_sha256(model: &Path, size: u64) -> Option<String> {
+    let mut sidecar = model.as_os_str().to_owned();
+    sidecar.push(".provenance.json");
+    let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(PathBuf::from(sidecar)).ok()?).ok()?;
+    let integrity = v.get("integrity")?;
+    if integrity.get("bytes")?.as_u64()? != size || integrity.get("verdict")?.as_str()? != "PASS" {
+        return None;
+    }
+    integrity.get("sha256_local_verified")?.as_str().map(str::to_string)
 }
 
 /// Ask a whisper.cpp binary for its version (`--version`). The probe runs with
@@ -444,6 +464,21 @@ mod tests {
         let i = args.iter().position(|a| a == "--prompt").expect("prompt sent");
         assert!(args[i + 1].starts_with("Dette er en diktering på norsk bokmål"), "{}", args[i + 1]);
         assert_eq!(args[args.iter().position(|a| a == "-l").unwrap() + 1], "no");
+    }
+
+    #[test]
+    fn a_verified_provenance_sidecar_names_the_model_by_sha256() {
+        let dir = tempfile::tempdir().unwrap();
+        let model = dir.path().join("nb-whisper-large.bin");
+        std::fs::write(&model, b"0123456789").unwrap();
+        let sidecar = dir.path().join("nb-whisper-large.bin.provenance.json");
+        std::fs::write(&sidecar, r#"{"integrity":{"bytes":10,"verdict":"PASS","sha256_local_verified":"abc123"}}"#).unwrap();
+        assert_eq!(sidecar_sha256(&model, 10).as_deref(), Some("abc123"));
+        assert_eq!(sidecar_sha256(&model, 11), None, "a file that changed size is not the verified file");
+        std::fs::write(&sidecar, r#"{"integrity":{"bytes":10,"verdict":"FAIL","sha256_local_verified":"abc123"}}"#).unwrap();
+        assert_eq!(sidecar_sha256(&model, 10), None);
+        let t = WhisperCliTranscriber::new(WhisperCliConfig { binary: "x".into(), model: model.clone(), vad_model: None, threads: 1 });
+        assert_eq!(t.model_fingerprint().as_deref(), Some("size:10"), "no PASS sidecar -> size fingerprint");
     }
 
     #[test]

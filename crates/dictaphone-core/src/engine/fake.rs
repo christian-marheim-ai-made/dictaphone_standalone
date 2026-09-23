@@ -15,7 +15,24 @@ use super::{TranscribeOpts, Transcriber};
 use crate::transcript::lang::Lang;
 use crate::transcript::model::{EngineInfo, RawTranscript, Segment, Token};
 
-pub struct FakeTranscriber;
+/// The fake engine. `label` is what it reports as its model, so tests can tell two fake "models"
+/// apart (e.g. one per language).
+#[derive(Clone, Debug)]
+pub struct FakeTranscriber {
+    pub label: String,
+}
+
+impl Default for FakeTranscriber {
+    fn default() -> Self {
+        FakeTranscriber { label: "fake-deterministic".to_string() }
+    }
+}
+
+impl FakeTranscriber {
+    pub fn named(label: &str) -> Self {
+        FakeTranscriber { label: label.to_string() }
+    }
+}
 
 fn tokens(text: &str, prob: f32) -> Vec<Token> {
     text.split_whitespace()
@@ -64,7 +81,8 @@ impl Transcriber for FakeTranscriber {
     fn describe(&self, opts: &TranscribeOpts) -> EngineInfo {
         EngineInfo {
             name: "fake".to_string(),
-            model: "fake-deterministic".to_string(),
+            model: self.label.clone(),
+            model_id: None,
             model_sha256: None,
             engine_version: Some("0".to_string()),
             flags: vec!["deterministic".to_string()],

@@ -48,6 +48,8 @@ const state = {
   markers: [],
   // Dictation language for the NEXT recording/import (each recording keeps its own).
   language: "en",
+  // Configured models: [{id, default_for: [lang], kind}] (from /api/status).
+  models: [],
   languages: [
     { code: "en", label: "English" },
     { code: "no", label: "Norsk (bokmål)" },
@@ -128,7 +130,12 @@ async function loadStatus() {
     const saved = savedLanguage();
     setLanguage(state.languages.some((l) => l.code === saved) ? saved : (s.default_language || "en"));
     const badge = $("engine-badge");
-    badge.textContent = "engine: " + s.engine_kind + " / " + s.engine.model;
+    state.models = Array.isArray(s.models) ? s.models : [];
+    const serving = state.models
+      .filter((m) => (m.default_for || []).length)
+      .map((m) => m.default_for.map((l) => l.toUpperCase()).join("/") + " " + m.id);
+    badge.textContent = "engine: " + s.engine_kind + (serving.length ? " · " + serving.join(" · ") : " / " + s.engine.model);
+    badge.title = state.models.map((m) => m.id + " (" + m.kind + ")" + (m.path ? " — " + m.path : "")).join("\n");
     badge.className = "badge " + (s.engine_kind === "fake" ? "badge-warn" : "badge-muted");
     if (s.engine_kind === "fake") {
       $("record-hint").textContent =
@@ -314,7 +321,8 @@ async function refreshList() {
   });
 
   // keep an open, still-processing recording fresh
-  if (state.currentId && state.currentDetail && PROCESSING.includes(state.currentDetail.meta.state)) {
+  if (state.currentId && state.currentDetail &&
+      (PROCESSING.includes(state.currentDetail.meta.state) || (state.currentDetail.compare_pending || []).length)) {
     openRecording(state.currentId, true);
   }
 }
@@ -352,7 +360,7 @@ function renderReview(d) {
   badges.push('<span class="badge badge-state state-' + m.state + '">' + m.state.replace(/_/g, " ") + "</span>");
   badges.push(langBadge(m.language));
   if (m.transcribe_ms != null) badges.push('<span class="badge badge-muted">' + (m.transcribe_ms / 1000).toFixed(1) + "s</span>");
-  if (m.engine) badges.push('<span class="badge badge-muted">' + esc(m.engine.model) + "</span>");
+  if (m.engine) badges.push('<span class="badge badge-muted" title="' + esc(m.engine.model) + '">' + esc(m.engine.model_id || m.engine.model) + "</span>");
   if (m.quality && m.quality.near_silent) badges.push('<span class="badge badge-warn">near-silent</span>');
   if (m.quality && m.quality.clipped) badges.push('<span class="badge badge-danger">clipped</span>');
   $("review-badges").innerHTML = badges.join("");
@@ -375,6 +383,7 @@ function renderReview(d) {
 
   renderRawSegments(d);
   renderFlags(d);
+  renderCompare(d);
 
   const vt = $("verbatim-text");
   vt.value = d.verbatim != null ? d.verbatim : (d.raw_text || "");
@@ -457,6 +466,93 @@ function renderFlags(d) {
       ul.appendChild(li);
     });
   });
+}
+
+// ---- models: read-only compare ------------------------------------------------
+
+// Word cores of a text (same normalization as elsewhere) with the original words kept for display.
+function wordsOf(text) {
+  return (text || "").split(/\s+/).filter(Boolean).map((w) => ({ w, k: coreWord(w) }));
+}
+
+// Mark the words of `alt` that are not in the longest common subsequence with `base` (LCS on word cores).
+function diffHTML(base, alt) {
+  const a = wordsOf(base), b = wordsOf(alt);
+  const n = a.length, m = b.length;
+  const dp = Array.from({ length: n + 1 }, () => new Array(m + 1).fill(0));
+  for (let i = n - 1; i >= 0; i--)
+    for (let j = m - 1; j >= 0; j--)
+      dp[i][j] = a[i].k === b[j].k ? dp[i + 1][j + 1] + 1 : Math.max(dp[i + 1][j], dp[i][j + 1]);
+  const keep = new Array(m).fill(false);
+  let i = 0, j = 0;
+  while (i < n && j < m) {
+    if (a[i].k === b[j].k) { keep[j] = true; i++; j++; }
+    else if (dp[i + 1][j] >= dp[i][j + 1]) i++;
+    else j++;
+  }
+  return b.map((x, k) => (keep[k] ? esc(x.w) : '<mark class="diff">' + esc(x.w) + "</mark>")).join(" ");
+}
+
+function pct(p) { return p == null ? "—" : Math.round(p * 100) + "%"; }
+
+function renderCompare(d) {
+  const m = d.meta;
+  const primary = (m.engine && (m.engine.model_id || m.engine.model)) || "?";
+  const pending = d.compare_pending || [];
+  const others = state.models.filter((x) => x.id !== primary);
+  const btn = $("compare-btn");
+  btn.disabled = pending.length > 0 || others.length === 0 || !d.raw_text;
+  $("compare-status").textContent =
+    others.length === 0 ? "Only one model is configured — add models to compare (DICTAPHONE_MODELS)."
+    : pending.length ? "Running: " + pending.join(", ") + " …"
+    : "";
+
+  const segProbs = (d.segments || []).map((s) => s.avg_prob);
+  const rawConf = segProbs.length ? segProbs.reduce((x, y) => x + y, 0) / segProbs.length : null;
+  const cards = [
+    '<div class="compare-card primary"><div class="compare-head"><b>' + esc(primary) + "</b>" +
+      '<span class="badge badge-muted">Raw</span>' +
+      '<span class="hint">' + (m.transcribe_ms != null ? (m.transcribe_ms / 1000).toFixed(1) + " s · " : "") + "confidence " + pct(rawConf) + "</span></div>" +
+      '<div class="compare-text">' + esc(d.raw_text || "") + "</div></div>",
+  ];
+  (d.alternates || []).forEach((a) => {
+    const body = a.error
+      ? '<div class="compare-text error">failed: ' + esc(a.error) + "</div>"
+      : '<div class="compare-text">' + diffHTML(d.raw_text || "", a.text || "") + "</div>";
+    cards.push(
+      '<div class="compare-card"><div class="compare-head"><b>' + esc(a.model_id) + "</b>" +
+        '<span class="hint">' + (a.transcribe_ms != null ? (a.transcribe_ms / 1000).toFixed(1) + " s · " : "") + "confidence " + pct(a.avg_prob) + "</span>" +
+        (a.text ? '<button class="btn btn-ghost use-alt" data-model="' + esc(a.model_id) + '">Use in Verbatim</button>' : "") +
+        "</div>" + body + "</div>");
+  });
+  pending.forEach((p) => cards.push('<div class="compare-card pending"><b>' + esc(p) + '</b> <span class="hint">transcribing…</span></div>'));
+  const list = $("compare-list");
+  list.innerHTML = cards.join("");
+  list.querySelectorAll(".use-alt").forEach((b) => {
+    b.onclick = () => useAlternate(b.dataset.model);
+  });
+}
+
+async function compareModels() {
+  const id = state.currentId;
+  if (!id) return;
+  try {
+    const r = await api("/api/recordings/" + id + "/compare", { method: "POST", body: "{}" });
+    toast("Comparing with " + r.queued.join(", ") + " …");
+    openRecording(id, true);
+  } catch (e) { toast("Compare failed: " + e.message); }
+}
+
+// Adopting another model's text is a real edit of the Verbatim layer: on save, its differences
+// from Raw are learned as corrections — so ask first.
+function useAlternate(modelId) {
+  const a = ((state.currentDetail && state.currentDetail.alternates) || []).find((x) => x.model_id === modelId);
+  if (!a || !a.text) return;
+  if (!confirm("Replace the Verbatim text with " + modelId + "'s transcript?\n\nOnly do this if it is what you actually said: when saved, its differences from Raw are learned as corrections.")) return;
+  switchTab("verbatim");
+  $("verbatim-text").value = a.text;
+  scheduleSave("verbatim");
+  toast("Verbatim now holds " + modelId + "'s transcript — review it before approving.");
 }
 
 // ---- segment playback ------------------------------------------------------
@@ -690,7 +786,8 @@ function switchTab(name) {
   document.querySelectorAll(".tab-pane").forEach((p) => p.classList.remove("active"));
   const pane = $("tab-" + name);
   if (pane) pane.classList.add("active");
-  $("find-bar").classList.toggle("hidden", name === "raw");
+  // Find/replace edits text, so it belongs to the two editor tabs only.
+  $("find-bar").classList.toggle("hidden", !(name === "verbatim" || name === "editorial"));
   if (name === "editorial") updateMarkerHint();
 }
 
@@ -765,6 +862,7 @@ function onKey(e) {
   else if (e.key === "1") switchTab("raw");
   else if (e.key === "2") switchTab("verbatim");
   else if (e.key === "3") switchTab("editorial");
+  else if (e.key === "4") switchTab("models");
 }
 
 // ---- wiring ----------------------------------------------------------------
@@ -788,6 +886,7 @@ function init() {
   $("verbatim-text").oninput = () => scheduleSave("verbatim");
   $("editorial-text").oninput = () => { scheduleSave("editorial"); updateMarkerHint(); };
   $("structure-btn").onclick = structureEditorial;
+  $("compare-btn").onclick = compareModels;
   $("markers-save-btn").onclick = saveMarkers;
   document.querySelectorAll(".tab").forEach((tab) => {
     tab.onclick = () => switchTab(tab.dataset.tab);
