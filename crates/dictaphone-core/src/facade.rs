@@ -480,9 +480,16 @@ impl Dictaphone {
     }
 
     /// Approve `text` (taken from `layer`): written to `approved/` and, when the clipboard is on,
-    /// copied to it. This is the only way text leaves the tool.
+    /// copied to it. This is the only way text leaves the tool. Only a transcribed recording can be
+    /// approved (again, once approved) — the page's rule, now the library's too (REGISTER 4).
     pub fn approve(&self, id: Uuid, text: &str, layer: Layer) -> Result<Approved> {
         let mut meta = self.store.get_meta(id).ok_or(DictaphoneError::NotFound)?;
+        if !matches!(meta.state, JobState::ReadyForReview | JobState::Approved) {
+            return Err(conflict(format!(
+                "only a transcribed recording can be approved; this one is {}",
+                serde_json::to_value(meta.state).ok().and_then(|v| v.as_str().map(|s| s.replace('_', " "))).unwrap_or_default()
+            )));
+        }
         let (approval, copied) = handoff::write_and_copy(&self.config, id, text, layer)?;
         meta.approval = Some(approval.clone());
         meta.state = JobState::Approved;
@@ -579,5 +586,44 @@ fn migrate_per_profile_memory(config: &Config) {
     match std::fs::copy(&legacy, &config.memory_path) {
         Ok(_) => tracing::info!("migrated per-profile memory {} -> shared {}", legacy.display(), config.memory_path.display()),
         Err(e) => tracing::warn!(error = %e, "could not migrate per-profile memory"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engine::fake::FakeTranscriber;
+
+    fn dictaphone(dir: &std::path::Path) -> Dictaphone {
+        let engines = Arc::new(Engines::single("fake", None, Arc::new(FakeTranscriber::default())));
+        Dictaphone::with_engines(crate::skeleton::test_config(dir.to_path_buf()), engines).unwrap()
+    }
+
+    fn recording_in(d: &Dictaphone, state: JobState) -> Uuid {
+        let id = Uuid::new_v4();
+        let mut meta = RecordingMeta::new(id, "dev".into(), 16_000, 1);
+        meta.state = state;
+        d.store.save_meta(&meta).unwrap();
+        id
+    }
+
+    /// REGISTER 4: an API consumer could approve a recording while it was still being transcribed
+    /// (the page hides the button). Only a transcribed recording can be approved — and re-approved.
+    #[test]
+    fn approve_needs_a_transcribed_recording() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dictaphone(dir.path());
+        for state in [JobState::Recorded, JobState::Transcribing, JobState::Failed] {
+            let id = recording_in(&d, state);
+            match d.approve(id, "text", Layer::Verbatim) {
+                Err(DictaphoneError::Conflict(m)) => assert!(m.contains("only a transcribed recording"), "{m}"),
+                other => panic!("{state:?}: expected a refusal, got {other:?}"),
+            }
+            assert_eq!(d.store.get_meta(id).unwrap().state, state, "a refused approval changes nothing");
+        }
+        let id = recording_in(&d, JobState::ReadyForReview);
+        assert!(!d.approve(id, "first", Layer::Verbatim).unwrap().copied, "the test config never copies");
+        assert_eq!(d.store.get_meta(id).unwrap().state, JobState::Approved);
+        d.approve(id, "second", Layer::Editorial).expect("an approved recording can be approved again");
     }
 }

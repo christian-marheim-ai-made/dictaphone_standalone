@@ -318,7 +318,8 @@ Commits are on `main` (`git log`); the suite counts are re-run at each commit, n
 | S4b oracle | `e64d31d` | the HTTP contract pinned: one scripted session, every response, byte-compared |
 | S4b L2 | `8a2e051` | a runtime-free job runner: one worker thread, no tokio in the core |
 | — | `5dd4fea` | `run.ps1` and the preview launch the app again (a second binary since S3; REGISTER 25) |
-| S4b | after `5dd4fea` | the `Dictaphone` facade; HTTP handlers become adapters; `examples/dictate.rs` |
+| S4b | `1109b25` | the `Dictaphone` facade; HTTP handlers become adapters; `examples/dictate.rs` |
+| S4b | after `1109b25` | approve only a transcribed recording (REGISTER 4) |
 
 ### S3 live verification (2026-09-24, CPU-only engine, through the running app, throw-away data)
 
