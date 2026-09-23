@@ -314,6 +314,9 @@ best — list them after.")_
     anti-aliasing low-pass; unit-tested for length + sine preservation.
 19. **Language is forced** (`-l en`, configurable via `DICTAPHONE_LANG`) so a quiet clip can't flip
     languages or trigger autodetect hallucinations.
+    *Amendment proposed 2026-09-23 (`docs/PLAN-NORWEGIAN-INTEGRATION.md` §4.1): the language becomes
+    a per-recording choice (en / no / nn) with a per-profile default; recognition is still never
+    auto-detected — detection only feeds a "wrong language?" review flag.*
 20. **Storage is lib-free JSON with atomic temp+rename writes**; the in-memory index is rebuilt from
     `meta.json` on startup, so a restart recovers state and re-queues incomplete jobs.
 21. **Optimistic-concurrency / multi-tab conflict handling deferred** (single user, typically one tab);
@@ -443,3 +446,13 @@ follow-on plan, §19).
 | 10 | §12, §13, `run.ps1` | RTX 3080 / `laptop-realtek` / Realtek mic | laptop artefacts noted; a new profile per current mic |
 | 11 | README | — | documented that the 71 s fixture is the owner's own voice, committed and embedded on purpose |
 | 12 | D14 | "no git" | repo initialised at owner's request; `.gitignore` gained `/benchmark` |
+
+## 19. Follow-on program (2026-09-23): Norwegian + personalisation + integration-ready
+
+The owner's next brief — Norwegian dictation that survives dialect, English and Norwegian in one
+tool with the personalisation carried over, a surface other apps (later the Rust game) can call,
+and a measured model choice — is planned in **`docs/PLAN-NORWEGIAN-INTEGRATION.md`** (PROPOSAL;
+SI-1…SI-8 await rulings). When ratified it amends **D6** (the recognizer becomes a long-lived
+resident subprocess, still isolated), **D7** (one model per language; NB-Whisper is the Norwegian
+candidate) and **D19** (language per recording). The Norwegian bench prompt set it needs ships as
+`fixtures/bench-prompts-no.txt`.

@@ -1,0 +1,40 @@
+# Norwegian (Bokmål) benchmark prompts for `dictaphone bench-record <dir> fixtures/bench-prompts-no.txt`
+# One sentence per line; `#` lines are skipped. Read each line aloud in your own dialect — the
+# reference is standard Bokmål on purpose: that is the written form the dictaphone should produce.
+# After recording, edit any <clip>.txt to what you actually said, then `dictaphone bench <dir>`.
+# Categories mirror the built-in English set: ordinary speech, Rust/tooling terms, Nordic names,
+# numbers (femten vs femti), dates, negations, quiet/fast/slow delivery, a self-correction,
+# code-switching with English tech terms, and a think-aloud marker.
+
+# ordinary speech
+Møtet er planlagt til i morgen ettermiddag på hovedkontoret.
+Jeg tror vi bør ta en kort pause før vi fortsetter gjennomgangen.
+# Rust / async terms
+Vi bruker Tokio for async, Serde for serialisering og Axum for webserveren.
+# tooling
+Kjør cargo clippy og cargo test før du pusher til main-branchen.
+# library names
+Pipelinen er avhengig av Symphonia, whisper.cpp og en Silero-modell for VAD.
+# Nordic names and places
+Håkon og Sigrid reiste fra Trondheim til Göteborg forrige tirsdag.
+Bjørn møtte Åse ved Jökulsárlón på Island i fjor sommer.
+# numbers (careful: femten vs femti)
+Vi trenger femten servere, ikke femti, og budsjettet er tre hundre euro.
+# dates and times
+Lanseringen er den fjerde mars klokka halv ti om morgenen.
+# negations
+Ikke deploy dette ennå; det er ikke klart, og vi kan ikke risikere nedetid.
+Verken cachen eller køen skal noen gang være tom i rushtiden.
+Jeg har aldri sett den feilen før, og ingen andre har rapportert den.
+# speak QUIETLY, close to the mic
+Hold denne konfigurasjonsendringen konfidensiell inntil videre.
+# speak QUICKLY
+La oss iterere raskt, shippe fiksen, måle effekten og gå videre.
+# speak SLOWLY and clearly
+Hver modellkjøring lagrer modellnavn, sjekksum og alternativer.
+# self-correction, read verbatim including the correction
+Vi bør bruke Postgres, nei vent, SQLite holder for én bruker.
+# code-switching: English tech terms inside Norwegian
+Åpne en pull request mot main og be om review fra teamet før merge.
+# think-aloud marker (the split point is "så det jeg vil at du skal gjøre")
+Jeg tenker høyt om cache-designet her, kanskje Redis er overkill. Så det jeg vil at du skal gjøre er å starte med et enkelt map i minnet.
