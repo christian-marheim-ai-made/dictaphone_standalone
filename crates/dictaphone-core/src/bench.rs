@@ -391,6 +391,7 @@ fn transcribe_file(t: &dyn Transcriber, config: &Config, wav_path: &Path, lang: 
         glossary: config.glossary.clone(),
         timeout: Duration::from_secs(config.transcribe_timeout_secs),
         work_dir: work.clone(),
+        language_probe: false,
     };
     let started = Instant::now();
     let raw = t.transcribe(&canon, &opts);

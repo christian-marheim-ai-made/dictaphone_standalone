@@ -158,7 +158,8 @@ fn trades_fixture_audio_analyzes_as_real_speech() {
 
     // 70.91 s of real speech on the laptop mic: right duration, clearly not silence, no clipping.
     // Measured reality: speech_ratio ≈ 0.17 — a quiet mic + natural thinking-pauses keep most
-    // 20 ms frames under the energy floor, while still being ~8× above the near_silent gate (0.02).
+    // 20 ms frames under the 0.015 floor. The near-silent gate (S1b) asks instead whether the loudest
+    // 5 % of frames reach 0.004 RMS; this recording's are at 0.023, ~6× above it.
     assert!((q.duration_ms - 70_910).abs() <= 100, "duration_ms={}", q.duration_ms);
     assert!(!q.near_silent, "real dictation must not read as silence (rms={})", q.rms);
     assert!(q.speech_ratio > 0.1, "speech_ratio={}", q.speech_ratio);
@@ -222,6 +223,7 @@ fn trades_fixture_real_engine_end_to_end() {
         glossary: vec![],
         timeout: Duration::from_secs(300),
         work_dir: dir.path().to_path_buf(),
+        language_probe: false,
     };
     let raw = t.transcribe(&wav_path, &opts).expect("real transcription succeeds");
 
@@ -528,4 +530,159 @@ async fn compare_refuses_what_it_cannot_do() {
     store.save_meta(&m).unwrap();
     store.delete_audio(id).unwrap();
     assert!(jobs.compare(id, None).unwrap_err().contains("audio was deleted"));
+}
+
+// --- S5: the wrong-language flag and re-transcribe ---
+
+fn engines_hearing(code: &str) -> Arc<crate::engine::registry::Engines> {
+    Arc::new(crate::engine::registry::Engines::single("fake", None, Arc::new(FakeTranscriber::hearing("fake", code))))
+}
+
+#[tokio::test]
+async fn a_norwegian_recording_that_sounds_english_is_flagged_then_retranscribed() {
+    use crate::transcript::lang::Lang;
+    use crate::transcript::model::FlagKind;
+    let dir = tempfile::tempdir().unwrap();
+    let config = test_config(dir.path().to_path_buf());
+    let store = Arc::new(TranscriptStore::open(config.recordings_dir()).unwrap());
+    let memory = Arc::new(crate::memory::MemoryStore::open(config.data_dir.join("memory.json")).unwrap());
+    let jobs = JobManager::new(store.clone(), engines_hearing("en"), config.clone(), memory.clone());
+
+    // The toggle was on NO, the speaker spoke English: flagged, first in the queue.
+    let id = ready_recording(&store, &jobs, Lang::No).await;
+    let m = store.get_meta(id).unwrap();
+    let first = &m.flags[0];
+    assert_eq!(first.kind, FlagKind::WrongLanguage, "{:?}", m.flags);
+    assert_eq!(first.replacement.as_deref(), Some("en"));
+
+    // The owner had already fixed a word in Verbatim — that taught the memory something.
+    let raw = store.read_raw(id).unwrap().unwrap();
+    let verbatim = raw.text().replace("arbeidere", "servere");
+    let mut meta = store.get_meta(id).unwrap();
+    meta.learned = memory.relearn(&raw.text(), &verbatim, Lang::No, &[]).unwrap();
+    store.write_verbatim(id, &VerbatimRevision { text: verbatim, updated_at: Utc::now() }).unwrap();
+    meta.has_verbatim = true;
+    store.save_meta(&meta).unwrap();
+    assert_eq!(memory.list_corrections().len(), 1);
+
+    jobs.retranscribe(id, Lang::En).expect("retranscribe");
+    assert!(wait_for(&store, id, JobState::ReadyForReview, 15_000).await);
+
+    let m = store.get_meta(id).unwrap();
+    assert_eq!(m.language, Lang::En);
+    assert!(!m.flags.iter().any(|f| f.kind == FlagKind::WrongLanguage), "English heard, English written");
+    assert!(m.learned.is_empty() && !m.has_verbatim);
+    assert!(store.read_verbatim(id).unwrap().is_none(), "the old Verbatim is not carried into the new transcript");
+    assert!(store.read_raw(id).unwrap().unwrap().text().starts_with("We should possibly use Tokio"));
+    assert!(memory.list_corrections().is_empty(), "what the old transcript taught was withdrawn");
+    // The old transcript is kept, not lost.
+    let history: Vec<_> = std::fs::read_dir(store.dir(id).join("history")).unwrap().flatten().collect();
+    assert_eq!(history.len(), 1);
+    let old = std::fs::read_to_string(history[0].path().join("raw.json")).unwrap();
+    assert!(old.contains("arbeidere"), "the archived raw is the Norwegian one");
+    assert!(history[0].path().join("verbatim.json").exists() && history[0].path().join("meta.json").exists());
+}
+
+#[tokio::test]
+async fn retranscribe_refuses_what_it_cannot_do() {
+    use crate::transcript::lang::Lang;
+    let dir = tempfile::tempdir().unwrap();
+    let config = test_config(dir.path().to_path_buf());
+    let store = Arc::new(TranscriptStore::open(config.recordings_dir()).unwrap());
+    let memory = Arc::new(crate::memory::MemoryStore::open(config.data_dir.join("memory.json")).unwrap());
+    let jobs = JobManager::new(store.clone(), fake_engines(), config.clone(), memory);
+    let id = ready_recording(&store, &jobs, Lang::En).await;
+    let mut m = store.get_meta(id).unwrap();
+    m.state = JobState::Transcribing;
+    store.save_meta(&m).unwrap();
+    assert!(jobs.retranscribe(id, Lang::No).unwrap_err().contains("still being processed"));
+    m.state = JobState::ReadyForReview;
+    store.save_meta(&m).unwrap();
+    store.delete_audio(id).unwrap();
+    assert!(jobs.retranscribe(id, Lang::No).unwrap_err().contains("audio was deleted"));
+    assert!(!store.dir(id).join("history").exists(), "a refused retranscribe archives nothing");
+}
+
+// --- S5b: the language is judged by the model that serves English ---
+
+/// Two fakes shaped like the live finding (REGISTER row 20): `large-v3` serves English and judges
+/// the language; `nb-large` serves NO/NN and — like NB-Whisper — hears Norwegian whatever is spoken.
+fn judge_and_nb(judge: FakeTranscriber) -> (Arc<crate::engine::registry::Engines>, FakeTranscriber, FakeTranscriber) {
+    use crate::engine::registry::{Engines, RegisteredModel};
+    use crate::transcript::lang::Lang;
+    let nb = FakeTranscriber::hearing("nb-large", "no");
+    let m = |id: &str, f: &FakeTranscriber| RegisteredModel { id: id.into(), path: None, engine: Arc::new(f.clone()) };
+    let engines = Engines::with_models(
+        vec![m("large-v3", &judge), m("nb-large", &nb)],
+        &std::collections::BTreeMap::from([(Lang::No, "nb-large".to_string()), (Lang::Nn, "nb-large".to_string())]),
+    );
+    (Arc::new(engines), judge, nb)
+}
+
+/// The live defect, reproduced: English spoken with NO selected. NB-Whisper's own ear says
+/// Norwegian (it cannot recognise English), so the flag must come from the model serving English —
+/// and NB is never asked for its (useless, encoder-pass-costing) language table.
+#[tokio::test]
+async fn english_under_the_no_toggle_is_caught_by_the_model_serving_english() {
+    use crate::transcript::lang::Lang;
+    use crate::transcript::model::FlagKind;
+    let dir = tempfile::tempdir().unwrap();
+    let config = test_config(dir.path().to_path_buf());
+    let store = Arc::new(TranscriptStore::open(config.recordings_dir()).unwrap());
+    let memory = Arc::new(crate::memory::MemoryStore::open(config.data_dir.join("memory.json")).unwrap());
+    let (engines, judge, nb) = judge_and_nb(FakeTranscriber::hearing("large-v3", "en"));
+    let jobs = JobManager::new(store.clone(), engines, config.clone(), memory);
+
+    let id = ready_recording(&store, &jobs, Lang::No).await;
+    let m = store.get_meta(id).unwrap();
+    assert_eq!(m.engine.as_ref().unwrap().model_id.as_deref(), Some("nb-large"), "NB transcribed it");
+    let first = &m.flags[0];
+    assert_eq!(first.kind, FlagKind::WrongLanguage, "{:?}", m.flags);
+    assert_eq!(first.replacement.as_deref(), Some("en"));
+    assert!(first.note.contains("heard by large-v3"), "{}", first.note);
+    let probe = store.read_raw(id).unwrap().unwrap().language_probe.expect("the judge's evidence is kept in RAW");
+    assert_eq!((probe.detected.as_str(), probe.model_id.as_deref()), ("en", Some("large-v3")));
+    assert_eq!(nb.calls(), vec!["transcribe no table=false"], "NB is never asked for its language table");
+    assert_eq!(judge.calls(), vec!["identify"], "the judge only identifies — it does not transcribe");
+}
+
+/// English recordings are judged by their own transcriber, in the same request: one table, no
+/// second request — and Norwegian spoken Norwegian raises nothing.
+#[tokio::test]
+async fn the_judge_uses_its_own_table_and_norwegian_speech_is_not_flagged() {
+    use crate::transcript::lang::Lang;
+    use crate::transcript::model::FlagKind;
+    let dir = tempfile::tempdir().unwrap();
+    let config = test_config(dir.path().to_path_buf());
+    let store = Arc::new(TranscriptStore::open(config.recordings_dir()).unwrap());
+    let memory = Arc::new(crate::memory::MemoryStore::open(config.data_dir.join("memory.json")).unwrap());
+    let (engines, judge, nb) = judge_and_nb(FakeTranscriber::hearing("large-v3", "no"));
+    let jobs = JobManager::new(store.clone(), engines, config.clone(), memory);
+
+    let no = ready_recording(&store, &jobs, Lang::No).await;
+    assert!(!store.get_meta(no).unwrap().flags.iter().any(|f| f.kind == FlagKind::WrongLanguage));
+    let en = ready_recording(&store, &jobs, Lang::En).await;
+    let m = store.get_meta(en).unwrap();
+    assert_eq!(m.flags[0].kind, FlagKind::WrongLanguage, "Norwegian heard on an English recording: {:?}", m.flags);
+    assert_eq!(judge.calls(), vec!["identify", "transcribe en table=true"]);
+    assert_eq!(nb.calls(), vec!["transcribe no table=false"]);
+}
+
+/// A judge that cannot answer (per-run engine, not loaded, check off) skips the check: the job
+/// still completes, with no flag and no evidence in RAW.
+#[tokio::test]
+async fn a_judge_that_cannot_answer_skips_the_check_and_the_job_completes() {
+    use crate::transcript::lang::Lang;
+    use crate::transcript::model::FlagKind;
+    let dir = tempfile::tempdir().unwrap();
+    let config = test_config(dir.path().to_path_buf());
+    let store = Arc::new(TranscriptStore::open(config.recordings_dir()).unwrap());
+    let memory = Arc::new(crate::memory::MemoryStore::open(config.data_dir.join("memory.json")).unwrap());
+    let (engines, judge, _nb) = judge_and_nb(FakeTranscriber::named("large-v3"));
+    let jobs = JobManager::new(store.clone(), engines, config.clone(), memory);
+
+    let id = ready_recording(&store, &jobs, Lang::No).await;
+    assert!(!store.get_meta(id).unwrap().flags.iter().any(|f| f.kind == FlagKind::WrongLanguage));
+    assert!(store.read_raw(id).unwrap().unwrap().language_probe.is_none());
+    assert_eq!(judge.calls(), vec!["identify"], "it was asked, and could not tell");
 }

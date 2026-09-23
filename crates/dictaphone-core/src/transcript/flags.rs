@@ -261,11 +261,13 @@ mod tests {
             no_speech_prob: no_speech,
             avg_prob,
             tokens: vec![],
+            model_no_speech_prob: None,
+            avg_logprob: None,
         }
     }
 
     fn raw(segs: Vec<Segment>) -> RawTranscript {
-        RawTranscript { engine: EngineInfo::default(), segments: segs, created_at: Utc::now() }
+        RawTranscript { engine: EngineInfo::default(), segments: segs, created_at: Utc::now(), language_probe: None }
     }
 
     fn kinds(fs: &[ReviewFlag]) -> Vec<FlagKind> {
@@ -506,4 +508,107 @@ fn detect_repetition(
     }
 
     flags
+}
+
+// --------------------------------------------------------------------------------------------
+// Wrong language (S5)
+// --------------------------------------------------------------------------------------------
+
+/// Languages whose detection counts as "Norwegian" for the toggle check: whisper's language
+/// detector often labels Norwegian dialect speech as Danish or Swedish.
+const SCANDINAVIAN: [&str; 4] = ["no", "nn", "da", "sv"];
+
+/// The language the audio sounded like when it clearly disagrees with the recording's: English
+/// heard on a NO/NN recording, or Scandinavian heard on an EN recording — with more than half the
+/// probability and more than the recording's own family. Returns the suggested language and the
+/// probability behind it.
+pub fn heard_other_language(
+    lang: crate::transcript::lang::Lang,
+    probe: &crate::transcript::model::LanguageProbe,
+) -> Option<(crate::transcript::lang::Lang, f32)> {
+    use crate::transcript::lang::Lang;
+    let p = |codes: &[&str]| probe.top.iter().filter(|(c, _)| codes.contains(&c.as_str())).map(|(_, v)| *v).sum::<f32>();
+    let english = p(&["en"]);
+    let scandinavian = p(&SCANDINAVIAN);
+    match lang {
+        Lang::En if scandinavian > 0.5 && scandinavian > english => Some((Lang::No, scandinavian)),
+        Lang::No | Lang::Nn if english > 0.5 && english > scandinavian => Some((Lang::En, english)),
+        _ => None,
+    }
+}
+
+/// A review flag for a transcript whose audio sounds like another language than its own, judged by
+/// the model that serves English (S5b; NB-Whisper cannot recognise English). Only resident engines
+/// can identify a language, so with per-run engines this never fires.
+pub fn wrong_language_flag(
+    lang: crate::transcript::lang::Lang,
+    probe: Option<&crate::transcript::model::LanguageProbe>,
+) -> Option<ReviewFlag> {
+    let probe = probe?;
+    let (heard, p) = heard_other_language(lang, probe)?;
+    Some(ReviewFlag {
+        kind: FlagKind::WrongLanguage,
+        segment_index: None,
+        char_start: 0,
+        char_end: 0,
+        snippet: String::new(),
+        note: format!(
+            "this sounds like {} ({:.0} %{}) but was transcribed as {} — the text may be a translation; re-transcribe as {}?",
+            heard.label(),
+            p * 100.0,
+            probe.model_id.as_deref().map(|m| format!(", heard by {m}")).unwrap_or_default(),
+            lang.label(),
+            heard.label()
+        ),
+        replacement: Some(heard.code().to_string()),
+    })
+}
+
+#[cfg(test)]
+mod wrong_language_tests {
+    use super::*;
+    use crate::transcript::lang::Lang;
+    use crate::transcript::model::LanguageProbe;
+
+    fn probe(top: &[(&str, f32)]) -> LanguageProbe {
+        LanguageProbe {
+            detected: top[0].0.to_string(),
+            probability: top[0].1,
+            top: top.iter().map(|(c, p)| (c.to_string(), *p)).collect(),
+            model_id: None,
+        }
+    }
+
+    /// The note names whose ear it was, so the owner can weigh it (S5b: the model serving English).
+    #[test]
+    fn the_note_names_the_model_that_heard_it() {
+        let p = LanguageProbe { model_id: Some("large-v3".into()), ..probe(&[("en", 0.98), ("no", 0.01)]) };
+        let f = wrong_language_flag(Lang::No, Some(&p)).expect("flagged");
+        assert!(f.note.contains("English (98 %, heard by large-v3)"), "{}", f.note);
+    }
+
+    #[test]
+    fn english_heard_on_a_norwegian_recording_is_flagged() {
+        // The real case (server fixture): told to write Norwegian, the model heard English at 0.98.
+        let f = wrong_language_flag(Lang::No, Some(&probe(&[("en", 0.98), ("es", 0.004)]))).expect("flag");
+        assert_eq!(f.kind, FlagKind::WrongLanguage);
+        assert_eq!(f.replacement.as_deref(), Some("en"));
+        assert!(f.note.contains("English (98 %)") && f.note.contains("Norsk (bokmål)"), "{}", f.note);
+        assert!(wrong_language_flag(Lang::Nn, Some(&probe(&[("en", 0.9)]))).is_some());
+    }
+
+    #[test]
+    fn scandinavian_heard_on_an_english_recording_is_flagged_as_norwegian() {
+        // Dialect speech is often detected as Danish or Swedish; together they are "Norwegian" here.
+        let f = wrong_language_flag(Lang::En, Some(&probe(&[("da", 0.40), ("no", 0.25), ("en", 0.2)]))).expect("flag");
+        assert_eq!(f.replacement.as_deref(), Some("no"));
+    }
+
+    #[test]
+    fn a_matching_or_unsure_detection_raises_nothing() {
+        assert!(wrong_language_flag(Lang::No, Some(&probe(&[("da", 0.7), ("no", 0.2)]))).is_none(), "Danish-sounding Norwegian is fine");
+        assert!(wrong_language_flag(Lang::En, Some(&probe(&[("en", 0.95)]))).is_none());
+        assert!(wrong_language_flag(Lang::No, Some(&probe(&[("en", 0.45), ("sv", 0.30), ("no", 0.20)]))).is_none(), "not over half");
+        assert!(wrong_language_flag(Lang::No, None).is_none(), "per-run engines report no probe");
+    }
 }

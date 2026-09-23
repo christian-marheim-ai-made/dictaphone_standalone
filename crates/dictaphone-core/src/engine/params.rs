@@ -93,6 +93,32 @@ impl DecodeParams {
         out
     }
 
+    /// The same settings as `whisper-server` `/inference` form fields (verified against the v1.9.1
+    /// server source: every one is a per-request field, and each request starts from the server's
+    /// defaults — which differ from the CLI's, so every value is sent explicitly). `split_on_word`
+    /// is server-only: the server forces 60-character segments and this keeps the cuts on word
+    /// boundaries. `vad` needs the server to have been started with `-vm`.
+    pub fn form_fields(&self) -> Vec<(&'static str, String)> {
+        let mut f: Vec<(&'static str, String)> = vec![
+            ("language", self.language.code().to_string()),
+            ("max_context", self.max_context.to_string()),
+            ("no_speech_thold", format!("{:.2}", self.no_speech_thold)),
+            ("logprob_thold", format!("{:.2}", self.logprob_thold)),
+            ("entropy_thold", format!("{:.2}", self.entropy_thold)),
+            ("temperature", format!("{:.2}", self.temperature)),
+            ("temperature_inc", format!("{:.2}", self.temperature_inc)),
+            ("beam_size", self.beam_size.to_string()),
+            ("best_of", self.best_of.to_string()),
+            ("suppress_nst", self.suppress_nst.to_string()),
+            ("vad", self.vad.to_string()),
+            ("split_on_word", "true".to_string()),
+        ];
+        if let Some(p) = &self.prompt {
+            f.push(("prompt", p.clone()));
+        }
+        f
+    }
+
     /// The list recorded in `EngineInfo.flags`: one `"flag value"` string per setting, with the
     /// prompt text redacted to `<glossary>` (it can be long and it is reproducible from the
     /// language pack + glossary).
@@ -137,6 +163,25 @@ mod tests {
         .map(|s| s.to_string())
         .collect();
         assert_eq!(p.cli_args(), want);
+    }
+
+    /// The server gets the same hardening as the CLI, field for field (L3: one list, two renderings).
+    #[test]
+    fn server_form_fields_carry_every_cli_setting() {
+        let p = DecodeParams::hardened(Lang::No, Some("Ordliste: Tokio.".into()), 8, true);
+        let f: std::collections::BTreeMap<&str, String> = p.form_fields().into_iter().collect();
+        assert_eq!(f["language"], "no");
+        assert_eq!(f["max_context"], "0");
+        assert_eq!(f["no_speech_thold"], "0.60");
+        assert_eq!(f["logprob_thold"], "-1.00");
+        assert_eq!(f["entropy_thold"], "2.40");
+        assert_eq!(f["temperature"], "0.00");
+        assert_eq!(f["temperature_inc"], "0.20");
+        assert_eq!(f["beam_size"], "5");
+        assert_eq!(f["best_of"], "5");
+        assert_eq!(f["suppress_nst"], "true");
+        assert_eq!(f["vad"], "true");
+        assert_eq!(f["prompt"], "Ordliste: Tokio.");
     }
 
     #[test]

@@ -52,6 +52,29 @@ pub struct Segment {
     /// Mean token probability across the segment.
     pub avg_prob: f32,
     pub tokens: Vec<Token>,
+    /// The model's own no-speech probability for this segment (resident engine only; the CLI's
+    /// JSON does not carry it). `no_speech_prob` above stays the audio-energy judgment.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_no_speech_prob: Option<f32>,
+    /// Mean log-probability of the segment's tokens (resident engine only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub avg_logprob: Option<f32>,
+}
+
+/// Which language a model thinks the audio is spoken in, independent of the language the transcript
+/// was written in (a resident's language identification over the first 30 s of speech). Drives the
+/// wrong-language check; `model_id` says whose opinion it is — the model serving English, because
+/// NB-Whisper cannot recognise English (REGISTER row 20).
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct LanguageProbe {
+    /// Whisper's code for the most likely spoken language (`en`, `no`, `nn`, `da`, `sv`, …).
+    pub detected: String,
+    pub probability: f32,
+    /// The most likely languages with their probabilities, highest first (at most five).
+    pub top: Vec<(String, f32)>,
+    /// The model that identified the language (absent in transcripts from before S5b).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_id: Option<String>,
 }
 
 /// Layer 1: immutable recognizer output.
@@ -60,6 +83,10 @@ pub struct RawTranscript {
     pub engine: EngineInfo,
     pub segments: Vec<Segment>,
     pub created_at: DateTime<Utc>,
+    /// What language the audio sounded like to the model that judges it — the evidence the
+    /// wrong-language flag was computed from (resident engines only; see [`LanguageProbe`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub language_probe: Option<LanguageProbe>,
 }
 
 impl RawTranscript {
@@ -170,6 +197,9 @@ pub enum FlagKind {
     Silence,
     /// A word you previously corrected — surfaced as a suggestion (never auto-applied).
     Correction,
+    /// The audio sounds like another language than the one it was transcribed in (the toggle was
+    /// probably wrong) — `replacement` holds the suggested language code.
+    WrongLanguage,
 }
 
 /// The central persisted record for one recording (`meta.json`). Ties together capture facts, job

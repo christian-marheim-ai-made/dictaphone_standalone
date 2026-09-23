@@ -123,8 +123,18 @@ async fn main() -> anyhow::Result<()> {
         glossary: default_glossary,
         timeout: Duration::from_secs(config.transcribe_timeout_secs),
         work_dir: config.data_dir.clone(),
+        language_probe: false,
     });
     engine_info.model_id = Some(default_model.id.clone());
+
+    // Residents (when DICTAPHONE_WHISPER_SERVER_BIN is set): stop idle ones, and load the models
+    // that serve a language now, so the first dictation does not wait for a model load.
+    dictaphone_core::Engines::start_reaper(&engines);
+    if let dictaphone_core::config::EngineConfig::Whisper(w) = &config.engine {
+        if w.server_binary.is_some() && w.resident_warm {
+            dictaphone_core::Engines::warm_up_in_background(&engines);
+        }
+    }
 
     let jobs = JobManager::new(store.clone(), engines.clone(), config.clone(), memory.clone());
     // Resume anything left mid-flight by a previous run.
@@ -180,6 +190,7 @@ fn run_oneshot(config: &Config, wav_path: &Path) -> anyhow::Result<()> {
         glossary: config.glossary.clone(),
         timeout: Duration::from_secs(config.transcribe_timeout_secs),
         work_dir: work.clone(),
+        language_probe: false,
     };
     let info = transcriber.describe(&opts);
     println!("engine: {} / model {} ({}) / language {}", info.name, model.id, info.model, opts.language);

@@ -5,6 +5,13 @@ edition = "2021"
 description = "Dictaphone core: capture, normalization, recognition engines, three-layer transcripts, review flags, voice memory, jobs. No web server — embed it in any Rust app; the HTTP app is one consumer."
 license = "MIT OR Apache-2.0"
 
+# Test tooling: a stand-in for whisper-server used by tests/resident.rs (never built for dependents).
+[[bin]]
+name = "fake-whisper-server"
+path = "src/bin/fake_whisper_server.rs"
+test = false
+doc = false
+
 [dependencies]
 # async runtime (the job runner still spawns tasks; see PLAN-NORWEGIAN-INTEGRATION L2)
 tokio = { version = "1", features = ["full"] }
@@ -27,10 +34,17 @@ arboard = "3"
 # subprocess watchdog (kill whisper-cli if it overruns)
 wait-timeout = "0.2"
 
+# resident engine: talks to whisper-server on loopback (plain HTTP only — no TLS stack)
+ureq = { version = "3", default-features = false }
+
 # errors + logging
 anyhow = "1"
 thiserror = "1"
 tracing = "0.1"
+
+# resident servers are placed in a kill-on-close Windows Job Object so they die with the app
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_System_JobObjects", "Win32_System_Threading"] }
 
 [dev-dependencies]
 tempfile = "3"

@@ -245,3 +245,17 @@ kbd { background: var(--panel-2); border: 1px solid var(--border); border-radius
 .compare-text { line-height: 1.6; }
 .compare-text.error { color: var(--danger); }
 mark.diff { background: #6b4a1f; }
+
+/* Engines panel */
+#engines-panel summary { cursor: pointer; color: var(--muted); font-size: 13px; text-transform: uppercase; letter-spacing: 0.06em; }
+.engines-list { display: flex; flex-direction: column; gap: 6px; margin-top: 10px; }
+.engine-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 6px 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--panel-2); font-size: 13px; }
+.engine-row .hint { margin: 0; }
+.engine-row .engine-state { font-variant-numeric: tabular-nums; }
+.engine-row.phase-ready { border-color: var(--accent-2); }
+.engine-row.phase-starting { border-color: var(--warn); }
+.engine-row.phase-refused, .engine-row.phase-failed { border-color: var(--danger); }
+.engine-btn { margin-left: auto; padding: 3px 10px; font-size: 12px; }
+
+.flag-chip.wrong_language { background: var(--danger); color: #fff; }
+.wrong-lang-btn { background: var(--danger); }

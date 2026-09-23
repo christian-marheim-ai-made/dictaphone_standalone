@@ -64,6 +64,14 @@
     </div>
   </details>
 
+  <details id="engines-panel" class="panel">
+    <summary>Engines — models and resident servers</summary>
+    <p class="hint">Which model serves each language, and — when resident servers are on — whether it is
+      loaded. A resident keeps its model in memory (on the GPU for a GPU build) so a dictation comes back
+      fast; it stops by itself after being idle. <b>Unload</b> frees it now.</p>
+    <div id="engines-list" class="engines-list"></div>
+  </details>
+
   <div class="columns">
     <!-- Recording list -->
     <aside id="list-panel" class="panel">

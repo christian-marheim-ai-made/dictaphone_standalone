@@ -60,6 +60,9 @@ pub fn router(state: Shared, web_dir: std::path::PathBuf) -> Router {
         .route("/api/recordings/:id/approve", post(approve))
         .route("/api/recordings/:id/retry", post(retry))
         .route("/api/recordings/:id/compare", post(compare))
+        .route("/api/recordings/:id/retranscribe", post(retranscribe))
+        .route("/api/engines/:id/load", post(engine_load))
+        .route("/api/engines/:id/unload", post(engine_unload))
         .route("/api/glossary", get(glossary_list).post(glossary_add))
         .route("/api/glossary/remove", post(glossary_remove))
         .route("/api/corrections", get(corrections_list))
@@ -551,6 +554,39 @@ async fn compare(
     let models = body.and_then(|Json(b)| b.models);
     let queued = st.jobs.compare(id, models).map_err(AppError::Conflict)?;
     Ok(Json(CompareResp { queued }))
+}
+
+#[derive(Deserialize)]
+struct RetranscribeReq {
+    language: Lang,
+}
+
+/// Transcribe a finished recording again in another language (the wrong-language flag's action):
+/// the old transcript moves to history and what it taught the voice memory is withdrawn (S5).
+async fn retranscribe(
+    State(st): State<Shared>,
+    Path(id): Path<Uuid>,
+    Json(req): Json<RetranscribeReq>,
+) -> Result<Json<OkResp>, AppError> {
+    st.store.get_meta(id).ok_or(AppError::NotFound)?;
+    st.jobs.retranscribe(id, req.language).map_err(AppError::Conflict)?;
+    Ok(Json(OkResp { ok: true }))
+}
+
+/// Load a model's resident server now (in the background; poll /api/status for its phase).
+async fn engine_load(State(st): State<Shared>, Path(id): Path<String>) -> Result<Json<OkResp>, AppError> {
+    if !dictaphone_core::Engines::load_in_background(st.jobs.engines(), &id) {
+        return Err(AppError::NotFound);
+    }
+    Ok(Json(OkResp { ok: true }))
+}
+
+/// Stop a model's resident server and free what it holds (VRAM on a GPU build).
+async fn engine_unload(State(st): State<Shared>, Path(id): Path<String>) -> Result<Json<OkResp>, AppError> {
+    match st.jobs.engines().unload(&id, "unloaded from the page") {
+        None => Err(AppError::NotFound),
+        Some(was_running) => Ok(Json(OkResp { ok: was_running })),
+    }
 }
 
 async fn retry(State(st): State<Shared>, Path(id): Path<Uuid>) -> Result<Json<OkResp>, AppError> {

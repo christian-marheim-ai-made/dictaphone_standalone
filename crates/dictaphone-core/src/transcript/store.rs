@@ -146,6 +146,24 @@ impl TranscriptStore {
         Ok(out)
     }
 
+    /// Move a recording's transcript layers (raw, verbatim, editorial, the run log, alternates) and a
+    /// copy of its meta into `history/<UTC>/`, ready for a fresh transcription. Returns that folder.
+    pub fn archive_transcript(&self, id: Uuid) -> Result<PathBuf> {
+        let dir = self.dir(id);
+        let target = dir.join("history").join(chrono::Utc::now().format("%Y%m%dT%H%M%S%.3fZ").to_string());
+        std::fs::create_dir_all(&target)?;
+        for name in ["raw.json", "verbatim.json", "editorial.json", "whisper_run.log", "alt"] {
+            let from = dir.join(name);
+            if from.exists() {
+                std::fs::rename(&from, target.join(name)).with_context(|| format!("archiving {}", from.display()))?;
+            }
+        }
+        if dir.join("meta.json").exists() {
+            std::fs::copy(dir.join("meta.json"), target.join("meta.json"))?;
+        }
+        Ok(target)
+    }
+
     /// Delete just the audio (retention: drop the private audio after approval, keep the text).
     pub fn delete_audio(&self, id: Uuid) -> Result<()> {
         let p = self.audio_path(id);

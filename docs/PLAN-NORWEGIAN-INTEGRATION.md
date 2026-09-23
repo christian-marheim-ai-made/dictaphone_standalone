@@ -169,7 +169,7 @@ resident path is **4.7× faster on short utterances** and gives three hardening 
 | S2 | **Model per language + UI toggle** | Toggling EN/NO changes which model transcribes; the choice is on every recording card | integration row on the fake engine (two fake engines, one per language); a real-engine ignored row with both models | S1, S0 verdict |
 | S3 | **Resident engine** | Short utterances come back in under 1 s warm, with the model's no-speech signal and word confidences | parser row against a captured `verbose_json` fixture (capture it from the shipped server); latency measured and written into §3; crash → restart row; VRAM measured | S1 |
 | S4 | **Crate split + facade + example** | Any Rust program can dictate with ~20 lines; the web page and suite are unchanged | suite still 43 + new rows; `cargo run --example dictate` on the fake engine; HTTP handlers reduced to adapters | S1 (so the facade is bilingual from day one) |
-| S5 | WrongLanguage flag | forgetting the toggle is caught, not silently mis-transcribed | fixture row: English audio transcribed as `no` raises the flag | S3 |
+| S5 | WrongLanguage flag | forgetting the toggle is caught, not silently mis-transcribed | fixture row: English audio transcribed as `no` raises the flag — *amended by S5b (§12): the model serving English judges; NB-Whisper cannot recognise English* | S3 |
 | S6 (loose) | Hotkey push-to-talk client | dictate into any window | manual + a paste-target test | S4; SI-5 |
 | S7 (loose) | Fine-tune seam | a LoRA run over the accumulated raw→verbatim pairs | trigger-gated, §8 | corpus size |
 | S8 (loose) | Nynorsk output, game integration | — | — | owner demand |
@@ -293,9 +293,84 @@ Agent decisions (deep-tech, ledgered, reversible):
   row 9 (`describe()` can no longer drift from the real run).
 - **L4 — CPU-only engine.** `tools/make-cpu-engine.ps1` derives `bin\whisper-cpu` (no CUDA backend)
   from the cuBLAS bundle; measured: only `loaded CPU backend … ggml-cpu-cascadelake.dll`, no CUDA
-  initialisation. `DICTAPHONE_DEVICE=cpu` / `run.ps1 -Cpu` select it when the card is busy.
+  initialisation. `run.ps1 -Cpu` selects it when the card is busy. *(Amended 2026-09-24: a
+  `DICTAPHONE_DEVICE=cpu` variable was named here but never built — `-Cpu` points both binaries at
+  `bin\whisper-cpu`, which is all the switch needs.)*
 - **L5 — model identity.** `EngineInfo` gains `model_id`; the model fingerprint reads `sha256` from
   the `.provenance.json` sidecar when present (else `size:`).
 - **L6 — Bergen line.** `fixtures/bench-prompts-no.txt` gains dual references (`Bokmål || Nynorsk`),
   a `<silence>` clip (the Nicolai Winther hallucination is exactly a silence failure) and one Bergen
   place-name line.
+
+## 12. Build log — what landed, and what proved it
+
+Commits are on `main` (`git log`); the suite counts are re-run at each commit, never carried over.
+
+| Slice | Commit | What landed |
+|---|---|---|
+| S4a | `c85f6c9` | the workspace split: `crates/dictaphone-core` (no web-server dependency) + the app crate |
+| S1 | `e6169bd` | per-recording language EN / NO / NN and one `LanguagePack` per language |
+| S1b | `234dd9b` | silence judged against the recording's own speech level (SI-9, REGISTER 7) |
+| P1 | `23cd8a5` | the memory learns once per recording and is never silently emptied (REGISTER 1, 2) |
+| S0 + S2 | `8264b1d` | the fair bake-off bench; a model per language; read-only compare |
+| S3 + S5 | after `8264b1d` | resident servers; the wrong-language flag and re-transcribe |
+
+### S3 live verification (2026-09-24, CPU-only engine, through the running app, throw-away data)
+
+The unit and fake-server rows prove the state machine; this run proves it against the real
+`whisper-server` 1.9.1 and the real model files (`scratchpad` script, CPU engine, 6 threads):
+
+- **Loads.** large-v3 from the C: NVMe: READY in 3 787 ms. nb-large cold from D: **864 582 ms
+  (14.4 min)** — about 5.9 MB/s, then about 1 MB/s for the last 300 MB while RAM was short
+  (REGISTER 16, 22). nb-medium, started on demand by compare: 393 348 ms from D:.
+- **Routing.** A NO import of jfk.wav was served by nb-large (32 255 ms of server time for 11 s of
+  audio, including the language-probability pass). Compare ran large-v3 (31 407 ms — it wrote the
+  English verbatim though asked for Norwegian, as in S0) and nb-medium (18 118 ms once loaded).
+- **Unload** from the API stopped nb-medium; its status said why.
+- **Dies with the app.** The app was killed with TerminateProcess (no shutdown code ran): both
+  remaining `whisper-server` children died with it. The job object works on the real server, not
+  only on the fake.
+- **Found by the run, not by the rows:** REGISTER 19 (every resident transcript stamped
+  `unknown-server` — fixed with this slice), 20 (NB-Whisper's own language identification cannot
+  recognise English — S5b), 21 (`transcribe_ms` includes the load wait), 22 (RAM pressure pages a
+  CPU resident out), 23 (no progress shown while a model loads).
+- **Owed, needs the owner's GPU go:** warm latency on the RTX 3090 through the app, VRAM used per
+  model against the guard's estimate (weights × 1.1 + 700 MB), two residents side by side.
+
+### S5 — AMENDED 2026-09-24 (S5b): the premise is overtaken, the rule survives
+
+S5 said: *"the resident reports what it heard"*, and flagged a recording when that language was not
+the recording's. **Measured:** it holds for large-v3 and is false for NB-Whisper. On jfk.wav
+(English speech), large-v3 answers `en` 0.980. NB-Whisper large answers `no` 0.919, `nn` 0.079 and
+`en` **0.002**. It was fine-tuned on Norwegian only and cannot recognise English. So the case S5
+exists for, English spoken under the NO toggle, was never flagged: NB wrote a fluent translation and
+its own ear agreed.
+
+**The rule survives:** forgetting the toggle is caught. **What changed:** the model that serves
+English judges the language of every recording.
+
+- **An English recording** is judged by its own transcriber, which asks for the language table in
+  the same request.
+- **A Norwegian recording** gets a detect-only request to that model (`detect_language=true`). The
+  request is sent only if the model is already loaded; a check never loads a model.
+- **NB models are never asked for the table.**
+
+The evidence is kept in RAW with the judge's id, and the flag's note names it.
+
+**What each choice costs,** measured on the CPU engine (large-v3, jfk.wav, 6 threads). One encoder
+pass costs about 13 s:
+
+| Request | Time |
+|---|---|
+| Transcription without the language table | 15.6 s |
+| Transcription with the language table | 28.7 s |
+| Detect-only, with the table | 26.3 s |
+| Detect-only, without the table | 12.9 s |
+
+The table is a second encoder pass. Without it, only the top language comes back, with no
+probability.
+
+The check keeps the table: the flag's rule adds up the Scandinavian family's probabilities, and the
+top language alone would flag an uncertain mixed recording. The pass that NB no longer runs pays
+for about half the check. On the GPU an encoder pass takes a fraction of a second; measuring it
+needs the owner's go.

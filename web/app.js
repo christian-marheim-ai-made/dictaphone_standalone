@@ -435,7 +435,7 @@ function renderFlags(d) {
   $("flag-count").textContent = flags.length;
   const ul = $("flag-list");
   ul.innerHTML = "";
-  const order = ["silence", "correction", "low_confidence", "negation", "number", "date", "glossary_term", "repetition"];
+  const order = ["wrong_language", "silence", "correction", "low_confidence", "negation", "number", "date", "glossary_term", "repetition"];
   const groups = {};
   flags.forEach((f) => { (groups[f.kind] = groups[f.kind] || []).push(f); });
   order.filter((k) => groups[k]).forEach((k) => {
@@ -455,6 +455,14 @@ function renderFlags(d) {
         if (el) { el.scrollIntoView({ behavior: "smooth", block: "center" }); el.style.outline = "1px solid var(--accent)"; setTimeout(() => (el.style.outline = ""), 1200); }
         if (seg) playSeg(seg.t0_ms, seg.t1_ms);
       };
+      if (f.kind === "wrong_language" && f.replacement) {
+        const rt = document.createElement("button");
+        rt.className = "apply-btn wrong-lang-btn";
+        rt.textContent = "Re-transcribe as " + f.replacement.toUpperCase();
+        rt.title = "transcribe this recording again as " + langLabel(f.replacement);
+        rt.onclick = (ev) => { ev.stopPropagation(); retranscribeAs(f.replacement); };
+        li.appendChild(rt);
+      }
       if (f.kind === "correction" && f.replacement) {
         const ap = document.createElement("button");
         ap.className = "apply-btn";
@@ -466,6 +474,55 @@ function renderFlags(d) {
       ul.appendChild(li);
     });
   });
+}
+
+// ---- engines: models and resident servers --------------------------------------
+
+function engineRow(m) {
+  const r = m.resident;
+  const serves = (m.default_for || []).map((l) => l.toUpperCase()).join("/") || "compare only";
+  let state = m.kind;
+  let detail = "";
+  let action = "";
+  if (r) {
+    state = r.phase + " (" + r.device + ")";
+    const bits = [];
+    if (r.load_ms != null && r.phase === "ready") bits.push("loaded in " + (r.load_ms / 1000).toFixed(1) + " s");
+    if (r.requests) bits.push(r.requests + " served");
+    if (r.idle_secs != null && r.phase === "ready") bits.push("idle " + Math.round(r.idle_secs / 60) + " min");
+    if (r.vram_used_mb != null) bits.push("VRAM ≈" + r.vram_used_mb + " MB (est. " + r.vram_estimate_mb + ")");
+    else if (r.vram_estimate_mb != null) bits.push("VRAM est. " + r.vram_estimate_mb + " MB");
+    if (r.reason) bits.push(r.reason);
+    detail = bits.join(" · ");
+    if (r.phase === "ready") action = '<button class="btn btn-ghost engine-btn" data-act="unload" data-id="' + esc(m.id) + '">Unload</button>';
+    else if (r.phase !== "starting") action = '<button class="btn btn-ghost engine-btn" data-act="load" data-id="' + esc(m.id) + '">Load</button>';
+  }
+  return '<div class="engine-row phase-' + esc(r ? r.phase : m.kind) + '"><b>' + esc(m.id) + "</b>" +
+    '<span class="badge badge-muted">' + esc(serves) + "</span>" +
+    '<span class="engine-state">' + esc(state) + "</span>" +
+    '<span class="hint">' + esc(detail) + "</span>" + action + "</div>";
+}
+
+function renderEngines() {
+  const list = $("engines-list");
+  list.innerHTML = state.models.length ? state.models.map(engineRow).join("") : '<p class="empty">No models configured.</p>';
+  list.querySelectorAll(".engine-btn").forEach((b) => {
+    b.onclick = async () => {
+      try {
+        await api("/api/engines/" + encodeURIComponent(b.dataset.id) + "/" + b.dataset.act, { method: "POST" });
+        toast((b.dataset.act === "load" ? "Loading " : "Unloaded ") + b.dataset.id);
+      } catch (e) { toast(b.dataset.act + " failed: " + e.message); }
+      refreshEngines();
+    };
+  });
+}
+
+async function refreshEngines() {
+  try {
+    const s = await api("/api/status");
+    state.models = Array.isArray(s.models) ? s.models : [];
+    renderEngines();
+  } catch (_) {}
 }
 
 // ---- models: read-only compare ------------------------------------------------
@@ -636,6 +693,20 @@ async function deleteRecording() {
     state.currentId = null; state.currentDetail = null;
     refreshList();
   } catch (e) { toast("Delete failed: " + e.message); }
+}
+
+// The wrong-language flag's action: the old transcript goes to history, what it taught the voice
+// memory is withdrawn, and the recording is transcribed again in the language it sounded like.
+async function retranscribeAs(code) {
+  const id = state.currentId;
+  if (!id) return;
+  if (!confirm("Transcribe this recording again as " + langLabel(code) + "?\n\nThe current transcript and your edits to it are kept in its history folder, and what they taught the voice memory is withdrawn.")) return;
+  try {
+    await api("/api/recordings/" + id + "/retranscribe", { method: "POST", body: JSON.stringify({ language: code }) });
+    toast("Re-transcribing as " + langLabel(code) + " …");
+    await refreshList();
+    openRecording(id, true);
+  } catch (e) { toast("Re-transcribe failed: " + e.message); }
 }
 
 async function retryRec(id) {
@@ -896,6 +967,9 @@ function init() {
   $("gloss-canonical").addEventListener("keydown", (e) => { if (e.key === "Enter") addTerm(); });
   $("gloss-aliases").addEventListener("keydown", (e) => { if (e.key === "Enter") addTerm(); });
   $("memory-panel").addEventListener("toggle", () => { if ($("memory-panel").open) loadMemory(); });
+  $("engines-panel").addEventListener("toggle", () => { if ($("engines-panel").open) refreshEngines(); });
+  // While the engines panel is open, keep its states fresh (a model loading takes a while).
+  setInterval(() => { if ($("engines-panel").open) refreshEngines(); }, 3000);
 
   loadStatus();
   loadDevices();

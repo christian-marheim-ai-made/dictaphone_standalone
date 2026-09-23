@@ -8,29 +8,51 @@
 //! language-specific hardening is exercised end to end as well.
 
 use std::path::Path;
+use std::sync::{Arc, Mutex};
 
 use chrono::Utc;
 
 use super::{TranscribeOpts, Transcriber};
 use crate::transcript::lang::Lang;
-use crate::transcript::model::{EngineInfo, RawTranscript, Segment, Token};
+use crate::transcript::model::{EngineInfo, LanguageProbe, RawTranscript, Segment, Token};
 
 /// The fake engine. `label` is what it reports as its model, so tests can tell two fake "models"
 /// apart (e.g. one per language).
 #[derive(Clone, Debug)]
 pub struct FakeTranscriber {
     pub label: String,
+    /// When set, the fake reports it heard this language (like a resident's language probe) —
+    /// so the wrong-language check can be exercised without a model. Like the real server it reports
+    /// it only when asked (`opts.language_probe`, or [`Transcriber::identify_language`]).
+    pub hears: Option<String>,
+    /// What this fake was asked, in order — `transcribe no table=false`, `identify` — so a test can
+    /// see which model was asked for what (shared by clones).
+    pub calls: Arc<Mutex<Vec<String>>>,
 }
 
 impl Default for FakeTranscriber {
     fn default() -> Self {
-        FakeTranscriber { label: "fake-deterministic".to_string() }
+        FakeTranscriber::named("fake-deterministic")
     }
 }
 
 impl FakeTranscriber {
     pub fn named(label: &str) -> Self {
-        FakeTranscriber { label: label.to_string() }
+        FakeTranscriber { label: label.to_string(), hears: None, calls: Arc::default() }
+    }
+
+    /// A fake that reports hearing `code` (e.g. "en") whatever it was asked to write.
+    pub fn hearing(label: &str, code: &str) -> Self {
+        FakeTranscriber { hears: Some(code.to_string()), ..FakeTranscriber::named(label) }
+    }
+
+    /// The calls so far (see [`FakeTranscriber::calls`]).
+    pub fn calls(&self) -> Vec<String> {
+        self.calls.lock().unwrap().clone()
+    }
+
+    fn note(&self, call: String) {
+        self.calls.lock().unwrap().push(call);
     }
 }
 
@@ -49,6 +71,8 @@ fn seg(index: usize, text: &str, t0_ms: i64, t1_ms: i64, no_speech_prob: f32, av
         no_speech_prob,
         avg_prob,
         tokens: tokens(text, avg_prob),
+        model_no_speech_prob: None,
+        avg_logprob: None,
     }
 }
 
@@ -91,6 +115,7 @@ impl Transcriber for FakeTranscriber {
     }
 
     fn transcribe(&self, _wav_path: &Path, opts: &TranscribeOpts) -> anyhow::Result<RawTranscript> {
+        self.note(format!("transcribe {} table={}", opts.language.code(), opts.language_probe));
         let [a, b, c, d] = script(opts.language);
         let segments = vec![
             seg(0, a, 0, 3200, 0.02, 0.94),
@@ -99,6 +124,23 @@ impl Transcriber for FakeTranscriber {
             // A near-silent tail that the model "heard" as a stock hallucination phrase.
             seg(3, d, 8600, 11000, 0.88, 0.55),
         ];
-        Ok(RawTranscript { engine: self.describe(opts), segments, created_at: Utc::now() })
+        let language_probe = if opts.language_probe { self.probe() } else { None };
+        Ok(RawTranscript { engine: self.describe(opts), segments, created_at: Utc::now(), language_probe })
+    }
+
+    fn identify_language(&self, _wav_path: &Path, _opts: &TranscribeOpts) -> anyhow::Result<LanguageProbe> {
+        self.note("identify".into());
+        self.probe().ok_or_else(|| anyhow::anyhow!("fake {} has no scripted language opinion", self.label))
+    }
+}
+
+impl FakeTranscriber {
+    fn probe(&self) -> Option<LanguageProbe> {
+        self.hears.as_ref().map(|c| LanguageProbe {
+            detected: c.clone(),
+            probability: 0.97,
+            top: vec![(c.clone(), 0.97), ("xx".to_string(), 0.03)],
+            model_id: None,
+        })
     }
 }

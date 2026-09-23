@@ -212,6 +212,7 @@ impl Transcriber for WhisperCliTranscriber {
                 engine: self.engine_info(opts.language.code(), &params),
                 segments: Vec::new(),
                 created_at: Utc::now(),
+                language_probe: None,
             });
         }
 
@@ -233,6 +234,7 @@ impl Transcriber for WhisperCliTranscriber {
             engine: self.engine_info(&language, &params),
             segments,
             created_at: Utc::now(),
+            language_probe: None,
         })
     }
 }
@@ -263,6 +265,8 @@ fn map_segments(parsed: &CliJson) -> Vec<Segment> {
                 no_speech_prob: 0.0, // not in CLI JSON; filled from audio energy by the job pipeline
                 avg_prob,
                 tokens,
+                model_no_speech_prob: None,
+                avg_logprob: None,
             }
         })
         .collect()
@@ -424,6 +428,7 @@ mod tests {
             glossary: vec!["Tokio".into()],
             timeout: Duration::from_secs(1),
             work_dir: PathBuf::from("work"),
+            language_probe: false,
         }
     }
 

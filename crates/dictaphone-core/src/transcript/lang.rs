@@ -6,8 +6,9 @@
 //! phrases Whisper hallucinates over silence, and the think-aloud marker phrases — lives in that
 //! language's [`LanguagePack`], so adding a language is one pack, not edits across five modules.
 //!
-//! The English pack holds exactly the lists the tool shipped with before packs existed (pinned by
-//! the `english_pack_*` tests), so English behaviour does not move.
+//! The English pack holds exactly the lists the tool shipped with before packs existed, so English
+//! behaviour does not move. Isolation rows pin it: `flags::english_flags_for_the_fake_transcript_*`
+//! (the review flags) and `params::english_display_*` / `params::english_cli_args_*` (the decode).
 //!
 //! Norwegian: `no` writes Bokmål, `nn` writes Nynorsk — both from the same speech, which is what
 //! the owner needs ("i write bokmål but speak more like nynorsk"; dialect: Bergensk). The Norwegian

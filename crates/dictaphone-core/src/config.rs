@@ -18,6 +18,9 @@
 //! | `DICTAPHONE_THREADS` | recognition threads (default: all cores but one) |
 //! | `DICTAPHONE_VRAM_RESERVE_MB` | VRAM to leave free for everything else when starting residents (2048) |
 //! | `DICTAPHONE_RESIDENT_IDLE_MINS` | stop a resident after this many idle minutes (20; 0 = never) |
+//! | `DICTAPHONE_RESIDENT_LOAD_TIMEOUT_SECS` | give up a resident whose model has not loaded after this (1800) |
+//! | `DICTAPHONE_RESIDENT_WARM` | load the models that serve a language when the app starts (1; 0 = on first use) |
+//! | `DICTAPHONE_LANGUAGE_CHECK` | ask the model serving English which language a recording is spoken in — the wrong-language flag (1; 0 = off) |
 //! | `DICTAPHONE_CLIPBOARD` | copy approved text to the clipboard (1; 0 = the approved file only) |
 
 use std::collections::BTreeMap;
@@ -107,6 +110,13 @@ pub struct WhisperConfig {
     pub vram_reserve_mb: u64,
     /// Stop a resident after this many seconds without a transcription (0 = never).
     pub resident_idle_secs: u64,
+    /// Give up a start whose model has not loaded after this many seconds (cold loads off an HDD
+    /// take minutes).
+    pub resident_load_timeout_secs: u64,
+    /// Load the models that serve a language when the app starts, instead of on first use.
+    pub resident_warm: bool,
+    /// Ask residents which language they heard (one extra encoder pass per transcription).
+    pub language_check: bool,
 }
 
 /// The per-run CLI configuration for one model (what `WhisperCliTranscriber` needs).
@@ -317,6 +327,9 @@ fn resolve_engine() -> EngineConfig {
         model_for,
         vram_reserve_mb: env_u64("DICTAPHONE_VRAM_RESERVE_MB", 2_048),
         resident_idle_secs: env_u64("DICTAPHONE_RESIDENT_IDLE_MINS", 20) * 60,
+        resident_load_timeout_secs: env_u64("DICTAPHONE_RESIDENT_LOAD_TIMEOUT_SECS", 1_800),
+        resident_warm: env_u64("DICTAPHONE_RESIDENT_WARM", 1) != 0,
+        language_check: env_u64("DICTAPHONE_LANGUAGE_CHECK", 1) != 0,
     };
     for m in &cfg.models {
         let serves: Vec<String> = Lang::ALL
@@ -397,6 +410,9 @@ mod tests {
             model_for: BTreeMap::from([(Lang::No, "nb-large".to_string()), (Lang::Nn, "missing".to_string())]),
             vram_reserve_mb: 0,
             resident_idle_secs: 0,
+            resident_load_timeout_secs: 1,
+            resident_warm: false,
+            language_check: false,
         };
         assert_eq!(w.model_for_language(Lang::No).id, "nb-large");
         assert_eq!(w.model_for_language(Lang::En).id, "large-v3");

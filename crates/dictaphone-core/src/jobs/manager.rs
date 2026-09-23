@@ -28,7 +28,7 @@ use crate::jobs::state::JobState;
 use crate::memory::MemoryStore;
 use crate::transcript::flags::compute_flags;
 use crate::transcript::lang::Lang;
-use crate::transcript::model::{Alternate, FlagKind, RawTranscript, ReviewFlag};
+use crate::transcript::model::{Alternate, FlagKind, LanguageProbe, RawTranscript, ReviewFlag};
 use crate::transcript::store::TranscriptStore;
 
 #[derive(Clone)]
@@ -123,6 +123,7 @@ impl JobManager {
             glossary,
             timeout: Duration::from_secs(self.config.transcribe_timeout_secs),
             work_dir: self.store.dir(id),
+            language_probe: false,
         }
     }
 
@@ -133,7 +134,9 @@ impl JobManager {
         let pack = language.pack();
         let model = self.engines.for_language(language);
         let (model_id, transcriber) = (model.id.clone(), model.engine.clone());
-        let opts = self.opts_for(id, language);
+        let mut opts = self.opts_for(id, language);
+        // Only the judging model's own language table is worth its encoder pass (S5b).
+        opts.language_probe = self.engines.for_language(Lang::En).id == model_id;
         tracing::info!(%id, %language, model = %model_id, glossary_terms = opts.glossary.len(), "job: start");
 
         // --- Normalize: load canonical audio + quality report ---
@@ -154,7 +157,7 @@ impl JobManager {
         if quality.near_silent {
             let mut engine = transcriber.describe(&opts);
             engine.model_id = Some(model_id.clone());
-            let raw = RawTranscript { engine: engine.clone(), segments: Vec::new(), created_at: Utc::now() };
+            let raw = RawTranscript { engine: engine.clone(), segments: Vec::new(), created_at: Utc::now(), language_probe: None };
             self.store.write_raw(id, &raw)?;
             if let Some(mut meta) = self.store.get_meta(id) {
                 meta.engine = Some(engine);
@@ -182,11 +185,14 @@ impl JobManager {
 
         let ap = audio_path.clone();
         let started = Instant::now();
-        let mut raw = tokio::task::spawn_blocking(move || transcriber.transcribe(&ap, &opts))
+        let run_opts = opts.clone();
+        let mut raw = tokio::task::spawn_blocking(move || transcriber.transcribe(&ap, &run_opts))
             .await??;
         let transcribe_ms = started.elapsed().as_millis() as i64;
-        drop(_permit);
         raw.engine.model_id = Some(model_id.clone());
+        let own = raw.language_probe.take();
+        raw.language_probe = self.language_check(id, &model_id, own, &audio_path, &opts).await;
+        drop(_permit);
 
         // --- Post-process: audio-derived silence signal + review flags ---
         self.set_state(id, JobState::PostProcessing);
@@ -215,6 +221,13 @@ impl JobManager {
             });
         }
 
+        // The resident reported what language it heard: if that is clearly not this recording's, say
+        // so first in the queue — the text may be a translation, not a transcript (S5).
+        if let Some(f) = crate::transcript::flags::wrong_language_flag(language, raw.language_probe.as_ref()) {
+            tracing::warn!(%id, %language, note = %f.note, "job: the audio sounds like another language");
+            flags.insert(0, f);
+        }
+
         self.store.write_raw(id, &raw)?;
         if let Some(mut meta) = self.store.get_meta(id) {
             meta.engine = Some(raw.engine.clone());
@@ -225,6 +238,82 @@ impl JobManager {
             self.store.save_meta(&meta)?;
         }
         tracing::info!(%id, model = %model_id, ms = transcribe_ms, "transcript ready");
+        Ok(())
+    }
+
+    /// The wrong-language check's evidence (S5b). The model that serves English judges: large-v3
+    /// recognises every language, while NB-Whisper answers "Norwegian" even for English speech
+    /// (`en` 0.002 on jfk.wav — REGISTER row 20). When the judge transcribed the recording, its own
+    /// table (asked for in the same request) is the evidence; otherwise the judge gets a detect-only
+    /// request — but only if it is already loaded. `None` means not checked; the reason is logged.
+    async fn language_check(
+        &self,
+        id: Uuid,
+        model_id: &str,
+        own: Option<LanguageProbe>,
+        audio: &std::path::Path,
+        opts: &TranscribeOpts,
+    ) -> Option<LanguageProbe> {
+        let judge = self.engines.for_language(Lang::En);
+        let judge_id = judge.id.clone();
+        if judge_id == model_id {
+            if own.is_none() {
+                tracing::info!(%id, judge = %judge_id, "job: language not checked — the model gave no language table (per-run engine, or the check is off)");
+            }
+            return own.map(|p| LanguageProbe { model_id: Some(judge_id), ..p });
+        }
+        let engine = judge.engine.clone();
+        let (a, o) = (audio.to_path_buf(), opts.clone());
+        match tokio::task::spawn_blocking(move || engine.identify_language(&a, &o)).await {
+            Ok(Ok(p)) => Some(LanguageProbe { model_id: Some(judge_id), ..p }),
+            Ok(Err(e)) => {
+                tracing::info!(%id, judge = %judge_id, reason = %e, "job: language not checked");
+                None
+            }
+            Err(e) => {
+                tracing::warn!(%id, judge = %judge_id, error = %e, "job: the language check did not finish");
+                None
+            }
+        }
+    }
+
+    // --- re-transcribe in another language (S5) ---
+
+    /// Transcribe a finished recording again in `language` — the wrong-language flag's action. The
+    /// old transcript, its revisions and alternates move to `history/<UTC>/`, what its Verbatim text
+    /// taught the voice memory is withdrawn, and the pipeline runs again from the top.
+    pub fn retranscribe(&self, id: Uuid, language: Lang) -> Result<(), String> {
+        let mut meta = self.store.get_meta(id).ok_or_else(|| "recording not found".to_string())?;
+        if !matches!(meta.state, JobState::ReadyForReview | JobState::Approved | JobState::Failed) {
+            return Err("the recording is still being processed".into());
+        }
+        if !self.store.audio_path(id).exists() {
+            return Err("the audio was deleted; it cannot be transcribed again".into());
+        }
+        if !self.comparing(id).is_empty() {
+            return Err("a comparison is running; try again when it has finished".into());
+        }
+        if !meta.learned.is_empty() {
+            if let Ok(Some(raw)) = self.store.read_raw(id) {
+                let text = raw.text();
+                if let Err(e) = self.memory.relearn(&text, &text, meta.language, &meta.learned) {
+                    tracing::warn!(%id, error = %e, "retranscribe: could not withdraw what the old transcript taught");
+                }
+            }
+        }
+        let archived = self.store.archive_transcript(id).map_err(|e| format!("could not archive the old transcript: {e}"))?;
+        tracing::info!(%id, from = %meta.language, to = %language, archived = %archived.display(), "retranscribe: queued");
+        meta.language = language;
+        meta.learned.clear();
+        meta.has_verbatim = false;
+        meta.has_editorial = false;
+        meta.flags.clear();
+        meta.engine = None;
+        meta.transcribe_ms = None;
+        meta.failure_reason = None;
+        meta.state = JobState::Recorded;
+        self.store.save_meta(&meta).map_err(|e| e.to_string())?;
+        self.enqueue(id);
         Ok(())
     }
 
