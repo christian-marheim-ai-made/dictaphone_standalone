@@ -6,7 +6,8 @@
 //! * Corrections are learned **exclusively from the raw → verbatim diff** (what was misheard), never
 //!   from editorial rewrites — so the memory never learns words you didn't say.
 //!
-//! Persisted to `data/memory.json`.
+//! Persisted to the shared voice-memory file — `data/memory-shared.json` by default, next to the
+//! per-mic profile directories (PLAN D25); `DICTAPHONE_MEMORY` overrides the path.
 
 use std::path::PathBuf;
 use std::sync::Mutex;

@@ -3,6 +3,8 @@
 
 # runtime data: recordings, transcripts, approved text (private, never committed)
 /data
+# own-voice benchmark corpora recorded with `dictaphone bench-record` (private, like data/)
+/benchmark
 
 # downloaded models + engine binary (large, fetched separately)
 /models

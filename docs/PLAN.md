@@ -46,6 +46,8 @@ Three questions were answered before building:
   native DB build). Revisited only if the recording list ever gets large.
 - **Personalization / correction-memory / fine-tuning (seed Arc 8)** — deferred behind a clean seam
   (§6 keeps the raw-vs-corrected separation that makes it *possible* later, but nothing learns yet).
+  *Amended 2026-07-19 (recorded 2026-09-23, §18): suggestion-only correction memory + glossary landed
+  as Arc P (§16); neural fine-tuning is still deferred behind the §6 seam.*
 - **Editorial-cleanup LLM rewrite (seed Arc 6 tail)** — deferred. v1 stops at verbatim correction +
   optional manual editorial edit; no model rewrites the text.
 
@@ -61,8 +63,9 @@ Three questions were answered before building:
 ## 3. Non-goals (v1)
 
 No streaming/partial words. No multi-user. No network exposure. No cloud. No diarization. No
-automatic sending anywhere. No neural fine-tuning. No importing arbitrary audio files (capture only —
-avoids exposing a general media decoder). No mobile.
+automatic sending anywhere. No neural fine-tuning. No mobile. *Importing arbitrary audio files* was a
+v1 non-goal (capture only, to avoid exposing a general media decoder) — **amended by Arc I (§16)**:
+import is decoded in-process by the pure-Rust `symphonia` crate, still no ffmpeg and still loopback-only.
 
 ## 4. Architecture
 
@@ -70,7 +73,7 @@ avoids exposing a general media decoder). No mobile.
 ┌ Windows PC (localhost only) ────────────────────────────────────────────┐
 │                                                                          │
 │  Web UI (served at 127.0.0.1:<port>)          Rust app (single binary)   │
-│  ── record / pause / stop ──────────────►  cpal capture ─► WAV on disk   │
+│  ── record / pause / stop ──────────────►  cpal capture ─► WAV at Stop   │
 │  ── recording list ◄── poll job status ──  job runner (state machine)    │
 │  ── review editor (flagged spans) ───────  audio analysis (silence/clip) │
 │  ── approve / approve+copy ──────────────  Transcriber trait             │
@@ -84,8 +87,11 @@ avoids exposing a general media decoder). No mobile.
 
 - **One Rust binary** (axum + tokio) serves the static web UI, the JSON REST API, and the recorded
   WAV files (for review playback). Binds `127.0.0.1` only.
-- **Capture is Rust, not browser.** `cpal` records the selected input device into a mono WAV on disk.
-  This is why the whole browser-upload arc vanishes. The browser only *controls* and *reviews*.
+- **Capture is Rust, not browser.** `cpal` records the selected input device into an in-memory f32
+  buffer (bounded by `DICTAPHONE_MAX_RECORDING_SECS`; at the 3600 s default on a 48 kHz stereo device
+  that is ≈1.4 GB worst case) and writes the canonical 16 kHz mono WAV at Stop — the file is not
+  streamed to disk during capture. This is why the whole browser-upload arc vanishes. The browser only
+  *controls* and *reviews*. Imported files (Arc I) join the same pipeline as a written WAV.
 - **Recognition is an isolated subprocess.** The Rust app shells out to `whisper-cli.exe` (whisper.cpp)
   per job with hardened flags and JSON output, then parses segments/tokens/confidence. This gives the
   seed plan's process-isolation benefit (Risk 2/4) for free and sidesteps a CUDA/Vulkan source build.
@@ -161,29 +167,37 @@ action; auto-purge is a later option). Text history is kept until the user delet
 ## 9. Module map (single binary crate)
 
 ```text
-src/
-  main.rs            axum bootstrap, 127.0.0.1 bind, route table, tracing init
-  config.rs          data dir, port, model/engine selection, caps (max duration, timeout)
+src/                 (as of 2026-09-23; reconciled against the tree in §18)
+  main.rs            composition root: config → store → engine → jobs → axum on 127.0.0.1; also the
+                     headless subcommands `transcribe <wav>`, `bench <dir>`, `bench-record <dir>`
+  config.rs          env-driven config: data/memory paths, bind, caps, language, engine selection
   audio/
-    capture.rs       cpal input-device capture → shared buffer → stop → WAV
-    wav.rs           WAV write (hound); resample device-rate → 16 kHz mono (rubato)
-    analysis.rs      RMS / peak / clipping / speech-ratio quality report
+    capture.rs       cpal input-device capture → shared in-memory buffer (+ pause, peak meter) → stop
+    wav.rs           WAV write/read (hound); hand-rolled Lanczos-3 resample → 16 kHz mono (D18)
+    decode.rs        Arc I: symphonia decode of mp3/m4a/flac/wav/ogg uploads → mono f32
+    analysis.rs      RMS / peak / clipping / speech-ratio quality report; per-segment silence proxy
   engine/
-    mod.rs           Transcriber trait + RawTranscript / Segment / Token types
+    mod.rs           Transcriber trait + TranscribeOpts
     fake.rs          FakeTranscriber (deterministic; lets the whole app build+test w/o a model)
     whisper_cli.rs   WhisperCliTranscriber: build flags, spawn, timeout, parse JSON → RawTranscript
   transcript/
-    model.rs         three-layer types, revision provenance, approval snapshot
-    flags.rs         confidence spans + number/date/negation/glossary review markers
-    store.rs         per-recording JSON load/save; rebuild index on startup
+    model.rs         three-layer types, EngineInfo, QualityReport, ReviewFlag, RecordingMeta
+    flags.rs         confidence spans + number/date/negation/glossary/repetition/silence markers
+    structure.rs     D24 think-aloud marker split (context vs request)
+    store.rs         per-recording JSON load/save (atomic writes); rebuild index on startup
   jobs/
     state.rs         JobState enum + legal transitions
-    manager.rs       one-at-a-time runner: normalize → transcribe → post-process; caps + timeout
+    manager.rs       one-at-a-time runner: normalize → (near-silent gate) → transcribe → post-process
   api/
-    mod.rs           REST handlers (record start/stop, list, get, save revision, approve, handoff, delete)
+    mod.rs           REST handlers: record/import, list, detail, revisions, approve, retry, delete,
+                     glossary, corrections, markers, structure preview
+  memory.rs          Arc P: shared voice memory (glossary, learned corrections, markers) at
+                     data/memory-shared.json (D25)
   handoff.rs         arboard clipboard + write approved/*.txt
+  bench.rs           Arc B: WER + class error rates over a wav/txt corpus; guided corpus recorder
+  skeleton.rs        cfg(test) integration tests incl. the embedded 71 s real-voice fixture
 web/
-  index.html, app.js, style.css   record controls, list, review editor w/ flagged spans, approve
+  index.html, app.js, style.css   record controls, memory panel, list, review editor, approve
 ```
 
 ## 10. Engine integration (the `Transcriber` seam)
@@ -250,11 +264,16 @@ names/sizes verified against whisper.cpp **v1.9.1** (2026-06-19):
 | **Model** (small) | `ggml-large-v3-turbo-q5_0.bin` | ~574 MB | same |
 | **VAD** | `ggml-silero-v5.1.2.bin` | ~885 kB | HF `ggml-org/whisper-vad` |
 
-The **cuBLAS zip bundles the CUDA runtime DLLs**, so the RTX 3080 is used with only the installed
-NVIDIA driver — **no CUDA Toolkit needed** and **no source build**. GPU is on by default in
-whisper-cli. Recommended set for this machine: the cuBLAS binary + `ggml-large-v3-turbo.bin` + the
-Silero VAD model. Once fetched, point the app at them via `DICTAPHONE_WHISPER_BIN`,
-`DICTAPHONE_WHISPER_MODEL`, and `DICTAPHONE_VAD_MODEL` (the engine auto-switches from fake to real).
+The **cuBLAS zip bundles the CUDA runtime DLLs**, so the GPU (RTX 3080 on the laptop this was built
+on; RTX 3090 on the current machine) is used with only the installed NVIDIA driver — **no CUDA
+Toolkit needed** and **no source build**. GPU is on by default in whisper-cli. Recommended set at
+the time: the cuBLAS binary + `ggml-large-v3-turbo.bin` + the Silero VAD model. Once fetched, point
+the app at them via `DICTAPHONE_WHISPER_BIN`, `DICTAPHONE_WHISPER_MODEL`, and `DICTAPHONE_VAD_MODEL`
+(the engine auto-switches from fake to real).
+
+*What was actually installed (recorded 2026-09-23, §18): the cuBLAS 1.9.1 bundle, **`ggml-large-v3.bin`
+(max accuracy, 3.1 GB)** and the Silero VAD model. Turbo was never downloaded; `run.ps1` points at
+large-v3. See the D7 amendment.*
 
 ## 14. Decisions log
 
@@ -271,6 +290,9 @@ best — list them after.")_
    isolation and to avoid a CUDA/Vulkan source build now; `whisper-rs` kept as a future swap.
 7. **Default model large-v3-turbo**, large-v3 offered as a max-accuracy option. (Accuracy matters, but
    turbo's English accuracy is close and it's far faster; the 3080 makes large-v3 viable if wanted.)
+   *Amended 2026-09-23 (§18): in practice **large-v3 is the installed default** — `run.ps1` and
+   `models/` carry only `ggml-large-v3.bin`; the owner was happy with its accuracy and turbo was never
+   fetched. Turbo remains the documented speed option, to be measured rather than assumed.*
 8. **Three text layers with immutable raw** kept from the seed plan; learning/memory deferred behind it.
 9. **JSON files on disk** instead of SQLite (single user, inspectable, no migrations).
 10. **VAD via whisper.cpp's built-in Silero** rather than a separate Rust VAD dependency.
@@ -278,6 +300,8 @@ best — list them after.")_
 12. **Hard caps**: max recording duration + subprocess timeout + one job at a time.
 13. **Crates**: axum/tokio, cpal, hound, arboard, serde/serde_json, uuid, chrono, anyhow/thiserror, tracing, wait-timeout.
 14. **No git commits** unless asked (repo may be `git init`'d locally; nothing pushed).
+    *Amended 2026-09-23: at the owner's request the repo was `git init`'d and the migrated tree
+    committed as-is (`29e7946`). Still no remote; `models/`, `bin/`, `data/`, `benchmark/` are ignored.*
 15. **`no_speech_prob` derived from audio energy, not the model.** Stock `whisper-cli -ojf` JSON omits
     per-segment `no_speech_prob`/`avg_logprob` (verified v1.9.1); it gives per-token `p`. So segment
     confidence = mean token `p`, and the silence/hallucination signal = ground-truth RMS in the
@@ -379,3 +403,43 @@ request, and (b) clarified whether learning transfers across mics. Two features,
 
 Suite: **41 tests green; clippy clean.** Live-verified: markers round-trip persists to the shared
 file; `/api/structure` splits a sample at the owner's keyword.
+
+## 18. Reconciliation after the machine migration (2026-09-23)
+
+The code was last edited on 2026-07-19 about an hour *after* this document and the README were last
+stamped, then zipped into DVC, moved to a new desktop (RTX 3090, 24 GB; the laptop had an RTX 3080
+Laptop GPU) and unpacked at `C:\Code\dictaphone` on 2026-09-23. Before touching anything the tree was
+re-verified on the new machine, then the docs were reconciled against the code. Nothing in the code's
+behaviour was changed by this pass.
+
+**Re-verified on the RTX 3090 (2026-09-23):** `cargo test` = **43 passed + 1 ignored** (the two
+`trades_fixture_*` tests in `skeleton.rs` post-date §17's count of 41); `cargo clippy --all-targets`
+clean; `cargo test trades_fixture_real_engine -- --ignored` passes (~7 s); `whisper-cli --version`
+reports **1.9.1**, the version the adapter pins; `jfk.wav` → verbatim, 94 % / 100 %, "not" flagged;
+`silence.wav` → empty transcript; the server boots with the real engine, serves the UI and lists the
+new machine's inputs ("Headset Microphone (Arctis Pro Wireless Chat)", SteelSeries Sonar). The three
+laptop recordings in `data/laptop-realtek` load; none was ever approved, so the clipboard handoff has
+so far only been exercised by the skeleton test.
+
+**Measured on the RTX 3090** (`whisper-cli`, large-v3, VAD, 15 threads): model **load ≈ 2.7–2.8 s**
+per invocation; jfk (11 s audio) total 3.46 s, i.e. ≈0.5 s of actual recognition; the 71 s fixture
+total 5.96 s, i.e. ≈3.2 s of recognition (real-time factor ≈ 0.045). The per-run model load is the
+dominant cost for short dictations — relevant to any "replace typing" integration (see the
+follow-on plan, §19).
+
+**Doc corrections applied in this pass (what changed / what survives):**
+
+| # | Where | Was | Now |
+|---|---|---|---|
+| 1 | §3 | import listed as a non-goal | marked amended by Arc I; the *no ffmpeg / loopback-only* intent survives |
+| 2 | §2 | correction memory "deferred" | marked landed as Arc P; *fine-tuning* stays deferred |
+| 3 | §9 | module map named `rubato`, omitted 5 modules | map rewritten from the tree |
+| 4 | D7, §13 | default model turbo | recorded that large-v3 is what is installed and run |
+| 5 | §12/§15/§16/§17 | test counts 15/26/35/41 | kept as dated history; current count recorded above |
+| 6 | README | `data/recordings`, `data/approved`; no `DICTAPHONE_MEMORY` | per-profile layout + shared memory file + env row |
+| 7 | `src/memory.rs` header | "persisted to `data/memory.json`" | shared `memory-shared.json` (doc comment only) |
+| 8 | §4 | "cpal capture → WAV on disk" | buffered in RAM, written at Stop (with the worst-case size) |
+| 9 | `WhisperCliTranscriber::describe()` | — | **known code drift, NOT fixed here**: hard-codes `-l en`, a 4-flag subset and the version string `v1.9.1-cli`, so the status badge and near-silent transcripts carry a different `EngineInfo` than real transcripts, and `DICTAPHONE_LANG` is ignored there. Belongs to the language slice of §19. |
+| 10 | §12, §13, `run.ps1` | RTX 3080 / `laptop-realtek` / Realtek mic | laptop artefacts noted; a new profile per current mic |
+| 11 | README | — | documented that the 71 s fixture is the owner's own voice, committed and embedded on purpose |
+| 12 | D14 | "no git" | repo initialised at owner's request; `.gitignore` gained `/benchmark` |

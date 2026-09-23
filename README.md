@@ -11,13 +11,15 @@ Full design + decisions log: [`docs/PLAN.md`](docs/PLAN.md).
 ## Quick start
 
 ```powershell
-.\run.ps1
+.\run.ps1                 # mic profile "default"  -> data\default
+.\run.ps1 arctis          # any name = one profile per microphone -> data\arctis
 ```
 
 Then open **http://127.0.0.1:7867**. Pick your mic, hit **Record**, speak, hit **Stop**. When the
 transcript is ready, review it (low-confidence spans and numbers/dates/negations/names are flagged),
 correct any mishearings, and click **Approve & Copy** — the clean text is on your clipboard and saved
-under `data/approved/`.
+under `data/<profile>/approved/`. Each profile keeps its own recordings; the voice memory is shared
+(see below).
 
 ## Features
 
@@ -89,7 +91,8 @@ The engineering is in transcription quality, not plumbing. Against the real fail
 | `DICTAPHONE_WHISPER_BIN` | *(unset → fake engine)* | Path to `whisper-cli.exe` |
 | `DICTAPHONE_WHISPER_MODEL` | *(unset → fake engine)* | Path to the GGML model |
 | `DICTAPHONE_VAD_MODEL` | *(unset → VAD off)* | Path to the Silero VAD GGML model |
-| `DICTAPHONE_DATA` | `data` | Where recordings/transcripts/approved text live |
+| `DICTAPHONE_DATA` | `data` | Where recordings/transcripts/approved text live (`run.ps1` sets `data\<profile>`) |
+| `DICTAPHONE_MEMORY` | `<data>\..\memory-shared.json` | The shared voice memory (glossary, corrections, markers) |
 | `DICTAPHONE_WEB` | `web` | Static UI directory |
 | `DICTAPHONE_BIND` | `127.0.0.1:7867` | Loopback bind address |
 | `DICTAPHONE_LANG` | `en` | Forced dictation language |
@@ -104,9 +107,12 @@ review, and handoff all work with placeholder text (useful for UI work).
 
 ```
 data/
-  recordings/<id>/{meta.json, audio.wav, raw.json, verbatim.json, editorial.json}
-  approved/<timestamp>-<id>.txt      # exactly what you approved
-models/   bin/                        # downloaded engine + models (git-ignored)
+  memory-shared.json                   # voice memory, shared by every profile (glossary, corrections, markers)
+  <profile>/                           # one directory per microphone profile (run.ps1 <profile>)
+    recordings/<id>/{meta.json, audio.wav, raw.json, verbatim.json, editorial.json, whisper_run.log}
+    approved/<timestamp>-<id>.txt      # exactly what you approved
+models/   bin/                         # engine + models (git-ignored; carried by the DVC zip)
+benchmark/                             # your own-voice bench corpora (git-ignored, private like data/)
 ```
 
 ## Development
@@ -115,9 +121,22 @@ models/   bin/                        # downloaded engine + models (git-ignored)
 $env:CARGO_TARGET_DIR='C:\claude-target\dictaphone'
 cargo test          # unit + walking-skeleton integration (runs on the fake engine, no model needed)
 cargo build
+# real-engine end-to-end on the 71 s fixture (needs the three DICTAPHONE_WHISPER_* vars above):
+cargo test trades_fixture_real_engine -- --ignored
 ```
 
-Layout: `src/audio` (cpal capture, WAV/resample, quality), `src/engine` (the `Transcriber` seam +
-fake + whisper.cpp adapter), `src/transcript` (three-layer model, flagging, JSON store), `src/jobs`
-(state machine + runner), `src/api` (loopback REST), `web/` (UI). The engine is behind a trait, so an
-in-process `whisper-rs` backend can replace the subprocess later without touching anything else.
+Status 2026-09-23 (RTX 3090 machine, whisper.cpp 1.9.1): `cargo test` = 43 passed + 1 ignored,
+`cargo clippy --all-targets` clean, the ignored real-engine test passes.
+
+Layout: `src/audio` (cpal capture, WAV/Lanczos resample, `symphonia` import decode, quality),
+`src/engine` (the `Transcriber` seam + fake + whisper.cpp adapter), `src/transcript` (three-layer
+model, flagging, JSON store, marker structuring), `src/jobs` (state machine + runner), `src/memory.rs`
+(glossary / learned corrections / markers), `src/bench.rs` (WER benchmark + corpus recorder),
+`src/api` (loopback REST), `src/skeleton.rs` (integration tests), `web/` (UI, doubles as the manual
+test page). The engine is behind a trait, so an in-process `whisper-rs` backend can replace the
+subprocess later without touching anything else.
+
+Fixtures: `fixtures/trades_think_aloud.wav` (+ `.txt`) is the owner's own 71 s think-aloud dictation
+on the laptop mic, committed on purpose and embedded in the test binary via `include_bytes!` so the
+suite pins the pipeline against real speech. Keep that in mind before this repo ever gets a public
+remote.
