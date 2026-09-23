@@ -371,3 +371,27 @@ fn a_recording_written_before_languages_existed_loads_as_english() {
     let store = TranscriptStore::open(root).unwrap();
     assert_eq!(store.get_meta(id).expect("legacy record loads").language, Lang::En);
 }
+
+// --- S1b: silence judged against the recording's own speech level (SI-9, REGISTER 7) ---
+
+/// The nine segments large-v3 found in the embedded 71 s laptop dictation (t0_ms, t1_ms) — every
+/// one is real speech. Taken from that recording's raw.json on 2026-09-23.
+const TRADES_SPEECH_SEGMENTS: [(i64, i64); 9] = [
+    (1440, 10240), (10240, 19500), (19500, 25310), (25310, 34810), (34810, 41500),
+    (41500, 54780), (54780, 62570), (62570, 69790), (69790, 70530),
+];
+
+#[test]
+fn real_speech_on_a_quiet_laptop_mic_is_not_judged_silent() {
+    let dir = tempfile::tempdir().unwrap();
+    let wav_path = dir.path().join("trades.wav");
+    std::fs::write(&wav_path, TRADES_WAV).unwrap();
+    let samples = wav::read_wav_16k_mono(&wav_path).unwrap();
+
+    let judged: Vec<f32> = TRADES_SPEECH_SEGMENTS
+        .iter()
+        .map(|&(t0, t1)| crate::audio::analysis::segment_no_speech_proxy(&samples, t0, t1))
+        .collect();
+    // Below 0.40 neither Silence rule can fire (plain ≥ 0.60, stock phrase ≥ 0.40).
+    assert!(judged.iter().all(|&p| p < 0.40), "real speech judged as silence: {judged:?}");
+}

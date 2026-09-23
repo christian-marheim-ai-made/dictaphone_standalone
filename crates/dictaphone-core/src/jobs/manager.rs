@@ -164,8 +164,9 @@ impl JobManager {
 
         // --- Post-process: audio-derived silence signal + review flags ---
         self.set_state(id, JobState::PostProcessing);
+        let silence = analysis::SilenceProxy::new(&samples);
         for seg in &mut raw.segments {
-            seg.no_speech_prob = analysis::segment_no_speech_proxy(&samples, seg.t0_ms, seg.t1_ms);
+            seg.no_speech_prob = silence.no_speech(seg.t0_ms, seg.t1_ms);
         }
         let mut flag_glossary = self.config.glossary.clone();
         flag_glossary.extend(self.memory.flag_terms());

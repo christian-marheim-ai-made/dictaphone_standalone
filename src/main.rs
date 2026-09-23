@@ -190,8 +190,9 @@ fn run_oneshot(config: &Config, wav_path: &Path) -> anyhow::Result<()> {
     let mut raw = transcriber.transcribe(&canon, &opts)?;
     let ms = started.elapsed().as_millis();
 
+    let silence = analysis::SilenceProxy::new(&samples);
     for seg in &mut raw.segments {
-        seg.no_speech_prob = analysis::segment_no_speech_proxy(&samples, seg.t0_ms, seg.t1_ms);
+        seg.no_speech_prob = silence.no_speech(seg.t0_ms, seg.t1_ms);
     }
     let flags = compute_flags(&raw, opts.language.pack(), &config.glossary, config.low_confidence_threshold);
 

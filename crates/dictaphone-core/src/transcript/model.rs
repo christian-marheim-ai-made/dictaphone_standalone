@@ -125,6 +125,10 @@ pub struct QualityReport {
     pub near_silent: bool,
     /// True if a meaningful fraction of samples clip.
     pub clipped: bool,
+    /// The recording's speech level: p90 of its 20 ms frame RMS. Silence is judged relative to it
+    /// (0 in reports written before 2026-09-23).
+    #[serde(default)]
+    pub speech_level: f32,
 }
 
 /// A place in the transcript worth the user's eye before approval.

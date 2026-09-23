@@ -1,16 +1,36 @@
 //! Cheap signal-level quality analysis (PLAN §5). Runs on the canonical 16 kHz mono samples before
 //! recognition so an all-silent or badly-clipped recording is surfaced early, and provides the
 //! ground-truth "is this segment actually silence?" signal the CLI's JSON can't give us.
+//!
+//! Silence is judged against the recording's OWN speech level, never a fixed loudness (SI-9): a
+//! quiet laptop mic delivers speech at a fifth of what a headset does, and a fixed reference
+//! flagged 14 of 15 real-speech segments on the laptop as "possible non-speech". The calibration
+//! (measured 2026-09-23 on the three laptop recordings, 15 real-speech segments and 9 gaps, see
+//! `docs/PLAN-NORWEGIAN-INTEGRATION.md` §11) is in the constants below.
 
 use crate::transcript::model::QualityReport;
 
 const SAMPLE_RATE: f32 = 16_000.0;
 /// 20 ms frames.
 const FRAME: usize = 320;
-/// RMS below which a frame is considered non-speech.
+/// Frame RMS above which a frame counts toward the reported `speech_ratio` metric (unchanged
+/// meaning since the first build; no longer used for the near-silent decision).
 const SPEECH_FLOOR: f32 = 0.015;
 /// |sample| above this counts as clipping.
 const CLIP_LEVEL: f32 = 0.98;
+
+/// A recording is near-silent when even its loudest 5 % of frames stay below this RMS. Measured:
+/// real speech recordings have that level at 0.013–0.023 even on the quiet laptop mic (≥ 3.3×
+/// above), the room-noise gaps between words sit at 0.0009–0.0016 (≥ 2.5× below), digital silence
+/// at 0. The old `speech_ratio < 0.02` rule passed one real laptop recording by only 1.4×.
+const NEAR_SILENT_P95: f32 = 0.004;
+
+/// A segment's loudness is its p90 frame RMS divided by the recording's speech level (p90 frame RMS
+/// of the whole recording). Measured: real-speech segments 0.65–1.56, gaps 0.01–0.15. Linear ramp
+/// between these two points: ≤ 0.10 → 1.0 (silence), ≥ 0.50 → 0.0 (speech). The Silence flag
+/// (≥ 0.60) therefore fires below 0.26 ×, the stock-hallucination rule (≥ 0.40) below 0.34 ×.
+const RATIO_SILENT: f32 = 0.10;
+const RATIO_SPEECH: f32 = 0.50;
 
 fn rms(samples: &[f32]) -> f32 {
     if samples.is_empty() {
@@ -18,6 +38,21 @@ fn rms(samples: &[f32]) -> f32 {
     }
     let sum_sq: f32 = samples.iter().map(|s| s * s).sum();
     (sum_sq / samples.len() as f32).sqrt()
+}
+
+fn frame_rms(samples16k: &[f32]) -> Vec<f32> {
+    samples16k.chunks(FRAME).map(rms).collect()
+}
+
+/// The `p`-th percentile (0–100) of `values` (nearest rank; 0 for an empty slice).
+fn percentile(values: &[f32], p: f32) -> f32 {
+    if values.is_empty() {
+        return 0.0;
+    }
+    let mut v = values.to_vec();
+    v.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    let k = ((p / 100.0) * (v.len() - 1) as f32).round() as usize;
+    v[k.min(v.len() - 1)]
 }
 
 /// Full-recording quality report.
@@ -28,19 +63,10 @@ pub fn analyze(samples16k: &[f32]) -> QualityReport {
     let clip_count = samples16k.iter().filter(|s| s.abs() >= CLIP_LEVEL).count();
     let clipping_ratio = if len == 0 { 0.0 } else { clip_count as f32 / len as f32 };
 
-    let mut speech_frames = 0usize;
-    let mut total_frames = 0usize;
-    for frame in samples16k.chunks(FRAME) {
-        total_frames += 1;
-        if rms(frame) > SPEECH_FLOOR {
-            speech_frames += 1;
-        }
-    }
-    let speech_ratio = if total_frames == 0 {
-        0.0
-    } else {
-        speech_frames as f32 / total_frames as f32
-    };
+    let frames = frame_rms(samples16k);
+    let speech_frames = frames.iter().filter(|&&r| r > SPEECH_FLOOR).count();
+    let speech_ratio = if frames.is_empty() { 0.0 } else { speech_frames as f32 / frames.len() as f32 };
+    let loud_level = percentile(&frames, 95.0);
 
     QualityReport {
         duration_ms,
@@ -48,28 +74,70 @@ pub fn analyze(samples16k: &[f32]) -> QualityReport {
         peak,
         clipping_ratio,
         speech_ratio,
-        near_silent: speech_ratio < 0.02 || peak < 0.02,
+        near_silent: loud_level < NEAR_SILENT_P95,
         clipped: clipping_ratio > 0.005,
+        speech_level: percentile(&frames, 90.0),
     }
 }
 
-/// Ground-truth non-speech proxy for a segment's time window, in [0,1] (1 = looks like silence).
-/// Used to stand in for the model's `no_speech_prob`, which stock whisper-cli does not emit.
-pub fn segment_no_speech_proxy(samples16k: &[f32], t0_ms: i64, t1_ms: i64) -> f32 {
-    let len = samples16k.len() as i64;
-    let start = ((t0_ms * SAMPLE_RATE as i64) / 1000).clamp(0, len);
-    let end = ((t1_ms * SAMPLE_RATE as i64) / 1000).clamp(start, len);
-    if end <= start {
-        return 1.0;
+/// Judges "is this stretch of the recording silence?" relative to the recording's own speech level.
+/// Built once per recording (it holds the 20 ms frame loudness), then asked per segment.
+pub struct SilenceProxy {
+    frames: Vec<f32>,
+    speech_level: f32,
+}
+
+impl SilenceProxy {
+    pub fn new(samples16k: &[f32]) -> Self {
+        let frames = frame_rms(samples16k);
+        let speech_level = percentile(&frames, 90.0);
+        SilenceProxy { frames, speech_level }
     }
-    let window = &samples16k[start as usize..end as usize];
-    let r = rms(window);
-    (1.0 - (r / 0.03).min(1.0)).max(0.0)
+
+    /// The recording's speech level: p90 of its 20 ms frame RMS.
+    pub fn speech_level(&self) -> f32 {
+        self.speech_level
+    }
+
+    /// Non-speech likelihood of `[t0_ms, t1_ms)` in [0,1] (1 = looks like silence). Stands in for
+    /// the model's `no_speech_prob`, which stock whisper-cli does not emit.
+    pub fn no_speech(&self, t0_ms: i64, t1_ms: i64) -> f32 {
+        let n = self.frames.len() as i64;
+        let a = (t0_ms / 20).clamp(0, n);
+        let b = ((t1_ms + 19) / 20).clamp(a, n);
+        if b <= a || self.speech_level <= 1e-4 {
+            return 1.0; // an empty window, or a recording with no signal at all
+        }
+        let level = percentile(&self.frames[a as usize..b as usize], 90.0);
+        let ratio = level / self.speech_level;
+        ((RATIO_SPEECH - ratio) / (RATIO_SPEECH - RATIO_SILENT)).clamp(0.0, 1.0)
+    }
+}
+
+/// One-off convenience over [`SilenceProxy`] (rebuilds the frame table on every call — the job
+/// runner builds one proxy per recording instead).
+pub fn segment_no_speech_proxy(samples16k: &[f32], t0_ms: i64, t1_ms: i64) -> f32 {
+    SilenceProxy::new(samples16k).no_speech(t0_ms, t1_ms)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Deterministic pseudo-random noise in [-amp, amp] (a tiny LCG; no dependency).
+    fn noise(n: usize, amp: f32, seed: u32) -> Vec<f32> {
+        let mut x = seed;
+        (0..n)
+            .map(|_| {
+                x = x.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                ((x >> 8) as f32 / (1u32 << 24) as f32 * 2.0 - 1.0) * amp
+            })
+            .collect()
+    }
+
+    fn tone(n: usize, amp: f32) -> Vec<f32> {
+        (0..n).map(|i| amp * (2.0 * std::f32::consts::PI * 200.0 * i as f32 / SAMPLE_RATE).sin()).collect()
+    }
 
     #[test]
     fn silence_is_near_silent() {
@@ -100,5 +168,33 @@ mod tests {
         assert!(segment_no_speech_proxy(&s, 500, 1000) > 0.6);
         // window over the loud head (0..500 ms)
         assert!(segment_no_speech_proxy(&s, 0, 500) < 0.4);
+    }
+
+    /// The laptop case in miniature: speech at a tenth of a headset's level with room noise between
+    /// words. The fixed 0.03 reference called the speech 0.77 "non-speech"; relative, it is speech.
+    #[test]
+    fn quiet_speech_is_speech_and_room_noise_between_it_is_silence() {
+        let mut s = tone(32_000, 0.014); // 2 s of quiet "speech" (rms ≈ 0.01)
+        s.extend(noise(16_000, 0.0015, 7)); // 1 s of room noise (rms ≈ 0.0009)
+        s.extend(tone(16_000, 0.014));
+        let p = SilenceProxy::new(&s);
+        assert!(p.no_speech(0, 2000) < 0.40, "quiet speech {}", p.no_speech(0, 2000));
+        assert!(p.no_speech(2000, 3000) >= 0.60, "room noise {}", p.no_speech(2000, 3000));
+        assert!(!analyze(&s).near_silent, "a quiet recording with speech in it is not near-silent");
+    }
+
+    #[test]
+    fn room_noise_alone_is_near_silent() {
+        let q = analyze(&noise(48_000, 0.0015, 11));
+        assert!(q.near_silent, "3 s of room noise at rms≈0.0009 must not be sent to the recognizer");
+    }
+
+    #[test]
+    fn an_empty_window_or_a_signal_free_recording_is_silence() {
+        let p = SilenceProxy::new(&vec![0.0f32; 16_000]);
+        assert_eq!(p.no_speech(0, 1000), 1.0);
+        let p = SilenceProxy::new(&tone(16_000, 0.3));
+        assert_eq!(p.no_speech(500, 500), 1.0, "zero-length window");
+        assert_eq!(p.no_speech(0, 1000), 0.0);
     }
 }
