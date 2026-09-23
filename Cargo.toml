@@ -1,3 +1,10 @@
+[workspace]
+# The app (this package: HTTP API + web UI + headless subcommands) and the embeddable core library.
+# The core has no web-server dependency — that boundary is what lets other apps and the game link it.
+members = ["crates/dictaphone-core"]
+default-members = [".", "crates/dictaphone-core"]
+resolver = "2"
+
 [package]
 name = "dictaphone"
 version = "0.1.0"
@@ -6,6 +13,8 @@ description = "Local hardened speech-to-text dictaphone (no listener). Records a
 license = "MIT OR Apache-2.0"
 
 [dependencies]
+dictaphone-core = { path = "crates/dictaphone-core" }
+
 # async runtime + web server (localhost only)
 tokio = { version = "1", features = ["full"] }
 axum = "0.7"
@@ -18,21 +27,8 @@ serde_json = "1"
 uuid = { version = "1", features = ["v4", "serde"] }
 chrono = { version = "0.4", features = ["serde"] }
 
-# audio: capture, wav (resampling is a small hand-rolled Lanczos kernel in audio/wav.rs)
-cpal = "0.15"
-hound = "3.5"
-# import: pure-Rust decode of mp3/m4a(aac)/flac/wav/ogg (default features add flac/wav/pcm/ogg/vorbis)
-symphonia = { version = "0.5", features = ["mp3", "aac", "isomp4"] }
-
-# handoff
-arboard = "3"
-
-# subprocess watchdog (kill whisper-cli if it overruns)
-wait-timeout = "0.2"
-
 # errors + logging
 anyhow = "1"
-thiserror = "1"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 

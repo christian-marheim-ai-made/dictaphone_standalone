@@ -128,13 +128,18 @@ cargo test trades_fixture_real_engine -- --ignored
 Status 2026-09-23 (RTX 3090 machine, whisper.cpp 1.9.1): `cargo test` = 43 passed + 1 ignored,
 `cargo clippy --all-targets` clean, the ignored real-engine test passes.
 
-Layout: `src/audio` (cpal capture, WAV/Lanczos resample, `symphonia` import decode, quality),
-`src/engine` (the `Transcriber` seam + fake + whisper.cpp adapter), `src/transcript` (three-layer
-model, flagging, JSON store, marker structuring), `src/jobs` (state machine + runner), `src/memory.rs`
-(glossary / learned corrections / markers), `src/bench.rs` (WER benchmark + corpus recorder),
-`src/api` (loopback REST), `src/skeleton.rs` (integration tests), `web/` (UI, doubles as the manual
-test page). The engine is behind a trait, so an in-process `whisper-rs` backend can replace the
-subprocess later without touching anything else.
+Layout — a Cargo workspace with two crates:
+
+- `crates/dictaphone-core` — the embeddable library, with no web-server dependency: `audio` (cpal
+  capture, WAV/Lanczos resample, `symphonia` import decode, quality), `engine` (the `Transcriber`
+  seam + fake + whisper.cpp adapter), `transcript` (three-layer model, flagging, JSON store, marker
+  structuring), `jobs` (state machine + runner), `memory.rs` (glossary / learned corrections /
+  markers), `bench.rs` (WER benchmark + corpus recorder), `skeleton.rs` (integration tests).
+- the `dictaphone` app at the root — `src/main.rs` (composition root + headless subcommands),
+  `src/api` (loopback REST), and `web/` (UI, doubles as the manual test page).
+
+The engine is behind a trait, so an in-process `whisper-rs` backend can replace the subprocess later
+without touching anything else. Noticed-in-passing defects live in [`docs/REGISTER.md`](docs/REGISTER.md).
 
 Fixtures: `fixtures/trades_think_aloud.wav` (+ `.txt`) is the owner's own 71 s think-aloud dictation
 on the laptop mic, committed on purpose and embedded in the test binary via `include_bytes!` so the

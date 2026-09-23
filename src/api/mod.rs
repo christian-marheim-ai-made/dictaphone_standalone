@@ -16,12 +16,12 @@ use tower_http::services::ServeDir;
 use tower_http::trace::TraceLayer;
 use uuid::Uuid;
 
-use crate::audio::capture::{list_input_devices, Recorder};
-use crate::audio::wav;
-use crate::handoff;
-use crate::jobs::state::JobState;
-use crate::memory::{CorrectionEvent, GlossaryTerm};
-use crate::transcript::model::{
+use dictaphone_core::audio::capture::{list_input_devices, Recorder};
+use dictaphone_core::audio::wav;
+use dictaphone_core::handoff;
+use dictaphone_core::jobs::state::JobState;
+use dictaphone_core::memory::{CorrectionEvent, GlossaryTerm};
+use dictaphone_core::transcript::model::{
     EditorialRevision, EngineInfo, Layer, RecordingMeta, Segment, VerbatimRevision,
 };
 use crate::Shared;
@@ -357,15 +357,15 @@ async fn import(
     let bytes = body.to_vec();
     let ext = q.ext.clone();
     let (samples16k, rate) = tokio::task::spawn_blocking(move || -> anyhow::Result<(Vec<f32>, u32)> {
-        let (mono, rate) = crate::audio::decode::decode_to_mono_f32(bytes, ext.as_deref())?;
-        let s16 = crate::audio::wav::resample_to_16k(&mono, rate);
+        let (mono, rate) = dictaphone_core::audio::decode::decode_to_mono_f32(bytes, ext.as_deref())?;
+        let s16 = dictaphone_core::audio::wav::resample_to_16k(&mono, rate);
         Ok((s16, rate))
     })
     .await??;
 
     let id = Uuid::new_v4();
     let path = st.store.audio_path(id);
-    tokio::task::spawn_blocking(move || crate::audio::wav::write_wav_pcm16(&path, &samples16k))
+    tokio::task::spawn_blocking(move || dictaphone_core::audio::wav::write_wav_pcm16(&path, &samples16k))
         .await??;
 
     let name = q.name.unwrap_or_else(|| "file".to_string());
@@ -548,7 +548,7 @@ async fn markers_set(
 struct StructureResp {
     found: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
-    structured: Option<crate::transcript::structure::StructuredText>,
+    structured: Option<dictaphone_core::transcript::structure::StructuredText>,
 }
 
 /// Stateless preview: split the given text at the last configured marker (context vs request).
@@ -558,7 +558,7 @@ async fn structure_preview(
     Json(req): Json<TextReq>,
 ) -> Json<StructureResp> {
     let markers = st.memory.list_markers();
-    match crate::transcript::structure::structure_text(&req.text, &markers) {
+    match dictaphone_core::transcript::structure::structure_text(&req.text, &markers) {
         Some(s) => Json(StructureResp { found: true, structured: Some(s) }),
         None => Json(StructureResp { found: false, structured: None }),
     }

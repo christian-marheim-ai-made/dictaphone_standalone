@@ -1,0 +1,36 @@
+[package]
+name = "dictaphone-core"
+version = "0.1.0"
+edition = "2021"
+description = "Dictaphone core: capture, normalization, recognition engines, three-layer transcripts, review flags, voice memory, jobs. No web server — embed it in any Rust app; the HTTP app is one consumer."
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+# async runtime (the job runner still spawns tasks; see PLAN-NORWEGIAN-INTEGRATION L2)
+tokio = { version = "1", features = ["full"] }
+
+# serialization / ids / time
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+uuid = { version = "1", features = ["v4", "serde"] }
+chrono = { version = "0.4", features = ["serde"] }
+
+# audio: capture, wav (resampling is a small hand-rolled Lanczos kernel in audio/wav.rs)
+cpal = "0.15"
+hound = "3.5"
+# import: pure-Rust decode of mp3/m4a(aac)/flac/wav/ogg (default features add flac/wav/pcm/ogg/vorbis)
+symphonia = { version = "0.5", features = ["mp3", "aac", "isomp4"] }
+
+# handoff
+arboard = "3"
+
+# subprocess watchdog (kill whisper-cli if it overruns)
+wait-timeout = "0.2"
+
+# errors + logging
+anyhow = "1"
+thiserror = "1"
+tracing = "0.1"
+
+[dev-dependencies]
+tempfile = "3"

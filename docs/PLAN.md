@@ -166,6 +166,10 @@ action; auto-purge is a later option). Text history is kept until the user delet
 
 ## 9. Module map (single binary crate)
 
+*Since 2026-09-23 (PLAN-NORWEGIAN-INTEGRATION L1/S4a) this is a Cargo workspace: `main.rs` and `api/`
+stay in the root `dictaphone` app crate; every other module below moved unchanged into
+`crates/dictaphone-core/src/` (a library with no web-server dependency).*
+
 ```text
 src/                 (as of 2026-09-23; reconciled against the tree in §18)
   main.rs            composition root: config → store → engine → jobs → axum on 127.0.0.1; also the

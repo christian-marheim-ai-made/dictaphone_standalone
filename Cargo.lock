@@ -364,8 +364,26 @@ name = "dictaphone"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "arboard",
  "axum",
+ "chrono",
+ "dictaphone-core",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tower",
+ "tower-http",
+ "tracing",
+ "tracing-subscriber",
+ "uuid",
+]
+
+[[package]]
+name = "dictaphone-core"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "arboard",
  "chrono",
  "cpal",
  "hound",
@@ -375,10 +393,7 @@ dependencies = [
  "tempfile",
  "thiserror",
  "tokio",
- "tower",
- "tower-http",
  "tracing",
- "tracing-subscriber",
  "uuid",
  "wait-timeout",
 ]

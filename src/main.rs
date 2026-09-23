@@ -1,20 +1,10 @@
 //! Dictaphone — a local, hardened speech-to-text dictaphone (no listener).
 //!
 //! Composition root: wires config → store → engine → job runner → HTTP, and serves the local web UI
-//! on loopback only. See `docs/PLAN.md` for the full design and decisions log.
+//! on loopback only. Everything but HTTP lives in the `dictaphone-core` library crate. See
+//! `docs/PLAN.md` for the full design and decisions log.
 
 mod api;
-mod audio;
-mod bench;
-mod config;
-mod engine;
-mod handoff;
-mod jobs;
-mod memory;
-mod transcript;
-
-#[cfg(test)]
-mod skeleton;
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -23,22 +13,16 @@ use std::time::Duration;
 use anyhow::Context;
 use tracing_subscriber::EnvFilter;
 
-use crate::audio::{analysis, wav};
-use crate::config::{Config, EngineConfig};
-use crate::engine::fake::FakeTranscriber;
-use crate::engine::whisper_cli::WhisperCliTranscriber;
-use crate::engine::{TranscribeOpts, Transcriber};
-use crate::jobs::manager::JobManager;
-use crate::transcript::flags::compute_flags;
-use crate::transcript::model::EngineInfo;
-use crate::transcript::store::TranscriptStore;
-
-fn build_transcriber(config: &Config) -> Arc<dyn Transcriber> {
-    match &config.engine {
-        EngineConfig::Fake => Arc::new(FakeTranscriber),
-        EngineConfig::WhisperCli(cfg) => Arc::new(WhisperCliTranscriber::new(cfg.clone())),
-    }
-}
+use dictaphone_core::audio::{analysis, wav};
+use dictaphone_core::bench;
+use dictaphone_core::build_transcriber;
+use dictaphone_core::config::Config;
+use dictaphone_core::engine::TranscribeOpts;
+use dictaphone_core::jobs::manager::JobManager;
+use dictaphone_core::memory;
+use dictaphone_core::transcript::flags::compute_flags;
+use dictaphone_core::transcript::model::EngineInfo;
+use dictaphone_core::transcript::store::TranscriptStore;
 
 /// Shared application state (behind an `Arc`, used as axum state).
 pub struct AppState {

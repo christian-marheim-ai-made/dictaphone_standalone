@@ -136,8 +136,8 @@ async fn missing_audio_fails_then_retry_recovers() {
 // (bad laptop mic, stutters, fillers, and the spoken marker). The WAV is embedded as raw binary so
 // these tests pin the pipeline against real-world input, not synthetic tones.
 
-const TRADES_WAV: &[u8] = include_bytes!("../fixtures/trades_think_aloud.wav");
-const TRADES_TRANSCRIPT: &str = include_str!("../fixtures/trades_think_aloud.txt");
+const TRADES_WAV: &[u8] = include_bytes!("../../../fixtures/trades_think_aloud.wav");
+const TRADES_TRANSCRIPT: &str = include_str!("../../../fixtures/trades_think_aloud.txt");
 
 #[test]
 fn trades_fixture_audio_analyzes_as_real_speech() {
