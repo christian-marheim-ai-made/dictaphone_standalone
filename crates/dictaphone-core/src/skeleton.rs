@@ -42,7 +42,7 @@ pub(crate) fn test_config(data_dir: std::path::PathBuf) -> Config {
     }
 }
 
-async fn wait_for(store: &TranscriptStore, id: Uuid, want: JobState, timeout_ms: u64) -> bool {
+fn wait_for(store: &TranscriptStore, id: Uuid, want: JobState, timeout_ms: u64) -> bool {
     let mut waited = 0;
     while waited < timeout_ms {
         if let Some(m) = store.get_meta(id) {
@@ -53,14 +53,14 @@ async fn wait_for(store: &TranscriptStore, id: Uuid, want: JobState, timeout_ms:
                 return false;
             }
         }
-        tokio::time::sleep(Duration::from_millis(50)).await;
+        std::thread::sleep(Duration::from_millis(50));
         waited += 50;
     }
     false
 }
 
-#[tokio::test]
-async fn fake_pipeline_end_to_end() {
+#[test]
+fn fake_pipeline_end_to_end() {
     let dir = tempfile::tempdir().unwrap();
     let config = test_config(dir.path().to_path_buf());
     let store = Arc::new(TranscriptStore::open(config.recordings_dir()).unwrap());
@@ -80,7 +80,7 @@ async fn fake_pipeline_end_to_end() {
     // Run the job and wait for the transcript.
     jobs.enqueue(id);
     assert!(
-        wait_for(&store, id, JobState::ReadyForReview, 15_000).await,
+        wait_for(&store, id, JobState::ReadyForReview, 15_000),
         "pipeline did not reach ReadyForReview"
     );
 
@@ -104,8 +104,8 @@ async fn fake_pipeline_end_to_end() {
     assert_eq!(approval.source_layer, Layer::Verbatim);
 }
 
-#[tokio::test]
-async fn missing_audio_fails_then_retry_recovers() {
+#[test]
+fn missing_audio_fails_then_retry_recovers() {
     let dir = tempfile::tempdir().unwrap();
     let config = test_config(dir.path().to_path_buf());
     let store = Arc::new(TranscriptStore::open(config.recordings_dir()).unwrap());
@@ -121,7 +121,7 @@ async fn missing_audio_fails_then_retry_recovers() {
     store.save_meta(&meta).unwrap();
 
     jobs.enqueue(id);
-    assert!(wait_for(&store, id, JobState::Failed, 10_000).await, "should fail without audio");
+    assert!(wait_for(&store, id, JobState::Failed, 10_000), "should fail without audio");
     assert!(store.get_meta(id).unwrap().failure_reason.is_some(), "a reason should be recorded");
 
     // Provide audio and retry (Failed -> Recorded -> pipeline).
@@ -134,7 +134,7 @@ async fn missing_audio_fails_then_retry_recovers() {
 
     jobs.enqueue(id);
     assert!(
-        wait_for(&store, id, JobState::ReadyForReview, 15_000).await,
+        wait_for(&store, id, JobState::ReadyForReview, 15_000),
         "retry should reach ReadyForReview"
     );
     assert!(store.get_meta(id).unwrap().failure_reason.is_none(), "reason cleared on success");
@@ -239,8 +239,8 @@ fn trades_fixture_real_engine_end_to_end() {
     assert!(req.contains("honest"), "request keeps the gatekeeper ask: {req}");
 }
 
-#[tokio::test]
-async fn learned_correction_surfaces_as_a_suggestion_with_replacement() {
+#[test]
+fn learned_correction_surfaces_as_a_suggestion_with_replacement() {
     use crate::transcript::model::FlagKind;
 
     let dir = tempfile::tempdir().unwrap();
@@ -260,7 +260,7 @@ async fn learned_correction_surfaces_as_a_suggestion_with_replacement() {
     wav::write_wav_pcm16(&store.audio_path(id), &vec![0.05f32; 16_000 * 11]).unwrap();
 
     jobs.enqueue(id);
-    assert!(wait_for(&store, id, JobState::ReadyForReview, 15_000).await);
+    assert!(wait_for(&store, id, JobState::ReadyForReview, 15_000));
 
     let m = store.get_meta(id).unwrap();
     let corr = m
@@ -271,8 +271,8 @@ async fn learned_correction_surfaces_as_a_suggestion_with_replacement() {
     assert_eq!(corr.replacement.as_deref(), Some("servers"), "carries the corrected form to apply");
 }
 
-#[tokio::test]
-async fn near_silent_recording_skips_recognition() {
+#[test]
+fn near_silent_recording_skips_recognition() {
     use crate::transcript::model::FlagKind;
 
     let dir = tempfile::tempdir().unwrap();
@@ -291,7 +291,7 @@ async fn near_silent_recording_skips_recognition() {
     wav::write_wav_pcm16(&store.audio_path(id), &vec![0.0f32; 16_000 * 3]).unwrap();
 
     jobs.enqueue(id);
-    assert!(wait_for(&store, id, JobState::ReadyForReview, 10_000).await);
+    assert!(wait_for(&store, id, JobState::ReadyForReview, 10_000));
 
     let raw = store.read_raw(id).unwrap().unwrap();
     assert!(raw.segments.is_empty(), "near-silent audio should skip recognition");
@@ -304,7 +304,7 @@ async fn near_silent_recording_skips_recognition() {
 
 /// Run the fake pipeline on ~11 s of audio whose last 2.4 s are silent (so the stock hallucination
 /// the fake engine "hears" there sits over quiet audio), in `language`.
-async fn run_fake_in(language: crate::transcript::lang::Lang) -> (RecordingMeta, crate::transcript::model::RawTranscript) {
+fn run_fake_in(language: crate::transcript::lang::Lang) -> (RecordingMeta, crate::transcript::model::RawTranscript) {
     let dir = tempfile::tempdir().unwrap();
     let config = test_config(dir.path().to_path_buf());
     let store = Arc::new(TranscriptStore::open(config.recordings_dir()).unwrap());
@@ -324,16 +324,16 @@ async fn run_fake_in(language: crate::transcript::lang::Lang) -> (RecordingMeta,
     wav::write_wav_pcm16(&store.audio_path(id), &samples).unwrap();
 
     jobs.enqueue(id);
-    assert!(wait_for(&store, id, JobState::ReadyForReview, 15_000).await, "pipeline in {language}");
+    assert!(wait_for(&store, id, JobState::ReadyForReview, 15_000), "pipeline in {language}");
     (store.get_meta(id).unwrap(), store.read_raw(id).unwrap().unwrap())
 }
 
-#[tokio::test]
-async fn a_norwegian_recording_is_transcribed_and_flagged_in_norwegian() {
+#[test]
+fn a_norwegian_recording_is_transcribed_and_flagged_in_norwegian() {
     use crate::transcript::lang::Lang;
     use crate::transcript::model::FlagKind;
 
-    let (m, raw) = run_fake_in(Lang::No).await;
+    let (m, raw) = run_fake_in(Lang::No);
     assert_eq!(m.language, Lang::No);
     let engine = m.engine.expect("engine stamped");
     assert_eq!(engine.language, "no", "the recognizer was asked for Norwegian");
@@ -351,12 +351,12 @@ async fn a_norwegian_recording_is_transcribed_and_flagged_in_norwegian() {
     assert!(silence.note.contains("stock hallucination phrase"), "{}", silence.note);
 }
 
-#[tokio::test]
-async fn a_nynorsk_recording_flags_ikkje() {
+#[test]
+fn a_nynorsk_recording_flags_ikkje() {
     use crate::transcript::lang::Lang;
     use crate::transcript::model::FlagKind;
 
-    let (m, _) = run_fake_in(Lang::Nn).await;
+    let (m, _) = run_fake_in(Lang::Nn);
     assert_eq!(m.engine.unwrap().language, "nn");
     assert!(m.flags.iter().any(|f| f.kind == FlagKind::Negation && f.snippet == "ikkje"), "{:?}", m.flags);
 }
@@ -418,7 +418,7 @@ fn three_fake_models() -> Arc<crate::engine::registry::Engines> {
     ))
 }
 
-async fn ready_recording(
+fn ready_recording(
     store: &Arc<TranscriptStore>,
     jobs: &JobManager,
     language: crate::transcript::lang::Lang,
@@ -430,12 +430,12 @@ async fn ready_recording(
     store.save_meta(&meta).unwrap();
     wav::write_wav_pcm16(&store.audio_path(id), &vec![0.05f32; 16_000 * 11]).unwrap();
     jobs.enqueue(id);
-    assert!(wait_for(store, id, JobState::ReadyForReview, 15_000).await);
+    assert!(wait_for(store, id, JobState::ReadyForReview, 15_000));
     id
 }
 
-#[tokio::test]
-async fn each_language_is_transcribed_by_its_own_model() {
+#[test]
+fn each_language_is_transcribed_by_its_own_model() {
     use crate::transcript::lang::Lang;
     let dir = tempfile::tempdir().unwrap();
     let config = test_config(dir.path().to_path_buf());
@@ -444,7 +444,7 @@ async fn each_language_is_transcribed_by_its_own_model() {
     let jobs = JobManager::new(store.clone(), three_fake_models(), config.clone(), memory);
 
     for (lang, want) in [(Lang::En, "fake-en"), (Lang::No, "fake-no"), (Lang::Nn, "fake-no")] {
-        let id = ready_recording(&store, &jobs, lang).await;
+        let id = ready_recording(&store, &jobs, lang);
         let engine = store.get_meta(id).unwrap().engine.unwrap();
         assert_eq!(engine.model_id.as_deref(), Some(want), "{lang}");
         assert_eq!(engine.model, want, "{lang}: the model that ran is the one recorded");
@@ -452,20 +452,20 @@ async fn each_language_is_transcribed_by_its_own_model() {
     }
 }
 
-async fn wait_compare(jobs: &JobManager, id: Uuid) {
+fn wait_compare(jobs: &JobManager, id: Uuid) {
     for _ in 0..300 {
         if jobs.comparing(id).is_empty() {
             return;
         }
-        tokio::time::sleep(Duration::from_millis(50)).await;
+        std::thread::sleep(Duration::from_millis(50));
     }
     panic!("compare did not finish");
 }
 
 /// ISOLATION ROW (S2): comparing writes alternates and NOTHING else — RAW, the Verbatim revision,
 /// the flags, the learned pairs and the voice memory file are byte-for-byte what they were.
-#[tokio::test]
-async fn compare_adds_alternates_and_touches_nothing_else() {
+#[test]
+fn compare_adds_alternates_and_touches_nothing_else() {
     use crate::transcript::lang::Lang;
     let dir = tempfile::tempdir().unwrap();
     let config = test_config(dir.path().to_path_buf());
@@ -474,7 +474,7 @@ async fn compare_adds_alternates_and_touches_nothing_else() {
     let memory = Arc::new(crate::memory::MemoryStore::open(memory_path.clone()).unwrap());
     let jobs = JobManager::new(store.clone(), three_fake_models(), config.clone(), memory.clone());
 
-    let id = ready_recording(&store, &jobs, Lang::No).await;
+    let id = ready_recording(&store, &jobs, Lang::No);
     let raw = store.read_raw(id).unwrap().unwrap();
     let verbatim = raw.text().replace("arbeidere", "servere");
     store.write_verbatim(id, &VerbatimRevision { text: verbatim.clone(), updated_at: Utc::now() }).unwrap();
@@ -488,7 +488,7 @@ async fn compare_adds_alternates_and_touches_nothing_else() {
 
     let queued = jobs.compare(id, None).expect("two other models to compare with");
     assert_eq!(queued, vec!["fake-en".to_string(), "fake-medium".to_string()], "every model but RAW's own");
-    wait_compare(&jobs, id).await;
+    wait_compare(&jobs, id);
 
     let alts = store.read_alternates(id).unwrap();
     assert_eq!(alts.iter().map(|a| a.model_id.as_str()).collect::<Vec<_>>(), vec!["fake-en", "fake-medium"]);
@@ -505,8 +505,8 @@ async fn compare_adds_alternates_and_touches_nothing_else() {
     assert!(!store.dir(id).join("alt").join("work-fake-en").exists(), "comparison scratch space is cleaned up");
 }
 
-#[tokio::test]
-async fn compare_refuses_what_it_cannot_do() {
+#[test]
+fn compare_refuses_what_it_cannot_do() {
     use crate::transcript::lang::Lang;
     let dir = tempfile::tempdir().unwrap();
     let config = test_config(dir.path().to_path_buf());
@@ -515,7 +515,7 @@ async fn compare_refuses_what_it_cannot_do() {
 
     // One model only: nothing to compare with.
     let single = JobManager::new(store.clone(), fake_engines(), config.clone(), memory.clone());
-    let id = ready_recording(&store, &single, Lang::En).await;
+    let id = ready_recording(&store, &single, Lang::En);
     assert!(single.compare(id, None).unwrap_err().contains("no other model"));
 
     // Not transcribed yet.
@@ -538,8 +538,8 @@ fn engines_hearing(code: &str) -> Arc<crate::engine::registry::Engines> {
     Arc::new(crate::engine::registry::Engines::single("fake", None, Arc::new(FakeTranscriber::hearing("fake", code))))
 }
 
-#[tokio::test]
-async fn a_norwegian_recording_that_sounds_english_is_flagged_then_retranscribed() {
+#[test]
+fn a_norwegian_recording_that_sounds_english_is_flagged_then_retranscribed() {
     use crate::transcript::lang::Lang;
     use crate::transcript::model::FlagKind;
     let dir = tempfile::tempdir().unwrap();
@@ -549,7 +549,7 @@ async fn a_norwegian_recording_that_sounds_english_is_flagged_then_retranscribed
     let jobs = JobManager::new(store.clone(), engines_hearing("en"), config.clone(), memory.clone());
 
     // The toggle was on NO, the speaker spoke English: flagged, first in the queue.
-    let id = ready_recording(&store, &jobs, Lang::No).await;
+    let id = ready_recording(&store, &jobs, Lang::No);
     let m = store.get_meta(id).unwrap();
     let first = &m.flags[0];
     assert_eq!(first.kind, FlagKind::WrongLanguage, "{:?}", m.flags);
@@ -566,7 +566,7 @@ async fn a_norwegian_recording_that_sounds_english_is_flagged_then_retranscribed
     assert_eq!(memory.list_corrections().len(), 1);
 
     jobs.retranscribe(id, Lang::En).expect("retranscribe");
-    assert!(wait_for(&store, id, JobState::ReadyForReview, 15_000).await);
+    assert!(wait_for(&store, id, JobState::ReadyForReview, 15_000));
 
     let m = store.get_meta(id).unwrap();
     assert_eq!(m.language, Lang::En);
@@ -583,15 +583,15 @@ async fn a_norwegian_recording_that_sounds_english_is_flagged_then_retranscribed
     assert!(history[0].path().join("verbatim.json").exists() && history[0].path().join("meta.json").exists());
 }
 
-#[tokio::test]
-async fn retranscribe_refuses_what_it_cannot_do() {
+#[test]
+fn retranscribe_refuses_what_it_cannot_do() {
     use crate::transcript::lang::Lang;
     let dir = tempfile::tempdir().unwrap();
     let config = test_config(dir.path().to_path_buf());
     let store = Arc::new(TranscriptStore::open(config.recordings_dir()).unwrap());
     let memory = Arc::new(crate::memory::MemoryStore::open(config.data_dir.join("memory.json")).unwrap());
     let jobs = JobManager::new(store.clone(), fake_engines(), config.clone(), memory);
-    let id = ready_recording(&store, &jobs, Lang::En).await;
+    let id = ready_recording(&store, &jobs, Lang::En);
     let mut m = store.get_meta(id).unwrap();
     m.state = JobState::Transcribing;
     store.save_meta(&m).unwrap();
@@ -622,8 +622,8 @@ fn judge_and_nb(judge: FakeTranscriber) -> (Arc<crate::engine::registry::Engines
 /// The live defect, reproduced: English spoken with NO selected. NB-Whisper's own ear says
 /// Norwegian (it cannot recognise English), so the flag must come from the model serving English —
 /// and NB is never asked for its (useless, encoder-pass-costing) language table.
-#[tokio::test]
-async fn english_under_the_no_toggle_is_caught_by_the_model_serving_english() {
+#[test]
+fn english_under_the_no_toggle_is_caught_by_the_model_serving_english() {
     use crate::transcript::lang::Lang;
     use crate::transcript::model::FlagKind;
     let dir = tempfile::tempdir().unwrap();
@@ -633,7 +633,7 @@ async fn english_under_the_no_toggle_is_caught_by_the_model_serving_english() {
     let (engines, judge, nb) = judge_and_nb(FakeTranscriber::hearing("large-v3", "en"));
     let jobs = JobManager::new(store.clone(), engines, config.clone(), memory);
 
-    let id = ready_recording(&store, &jobs, Lang::No).await;
+    let id = ready_recording(&store, &jobs, Lang::No);
     let m = store.get_meta(id).unwrap();
     assert_eq!(m.engine.as_ref().unwrap().model_id.as_deref(), Some("nb-large"), "NB transcribed it");
     let first = &m.flags[0];
@@ -648,8 +648,8 @@ async fn english_under_the_no_toggle_is_caught_by_the_model_serving_english() {
 
 /// English recordings are judged by their own transcriber, in the same request: one table, no
 /// second request — and Norwegian spoken Norwegian raises nothing.
-#[tokio::test]
-async fn the_judge_uses_its_own_table_and_norwegian_speech_is_not_flagged() {
+#[test]
+fn the_judge_uses_its_own_table_and_norwegian_speech_is_not_flagged() {
     use crate::transcript::lang::Lang;
     use crate::transcript::model::FlagKind;
     let dir = tempfile::tempdir().unwrap();
@@ -659,9 +659,9 @@ async fn the_judge_uses_its_own_table_and_norwegian_speech_is_not_flagged() {
     let (engines, judge, nb) = judge_and_nb(FakeTranscriber::hearing("large-v3", "no"));
     let jobs = JobManager::new(store.clone(), engines, config.clone(), memory);
 
-    let no = ready_recording(&store, &jobs, Lang::No).await;
+    let no = ready_recording(&store, &jobs, Lang::No);
     assert!(!store.get_meta(no).unwrap().flags.iter().any(|f| f.kind == FlagKind::WrongLanguage));
-    let en = ready_recording(&store, &jobs, Lang::En).await;
+    let en = ready_recording(&store, &jobs, Lang::En);
     let m = store.get_meta(en).unwrap();
     assert_eq!(m.flags[0].kind, FlagKind::WrongLanguage, "Norwegian heard on an English recording: {:?}", m.flags);
     assert_eq!(judge.calls(), vec!["identify", "transcribe en table=true"]);
@@ -670,8 +670,8 @@ async fn the_judge_uses_its_own_table_and_norwegian_speech_is_not_flagged() {
 
 /// A judge that cannot answer (per-run engine, not loaded, check off) skips the check: the job
 /// still completes, with no flag and no evidence in RAW.
-#[tokio::test]
-async fn a_judge_that_cannot_answer_skips_the_check_and_the_job_completes() {
+#[test]
+fn a_judge_that_cannot_answer_skips_the_check_and_the_job_completes() {
     use crate::transcript::lang::Lang;
     use crate::transcript::model::FlagKind;
     let dir = tempfile::tempdir().unwrap();
@@ -681,8 +681,146 @@ async fn a_judge_that_cannot_answer_skips_the_check_and_the_job_completes() {
     let (engines, judge, _nb) = judge_and_nb(FakeTranscriber::named("large-v3"));
     let jobs = JobManager::new(store.clone(), engines, config.clone(), memory);
 
-    let id = ready_recording(&store, &jobs, Lang::No).await;
+    let id = ready_recording(&store, &jobs, Lang::No);
     assert!(!store.get_meta(id).unwrap().flags.iter().any(|f| f.kind == FlagKind::WrongLanguage));
     assert!(store.read_raw(id).unwrap().unwrap().language_probe.is_none());
     assert_eq!(judge.calls(), vec!["identify"], "it was asked, and could not tell");
+}
+
+// --- L2: the runtime-free job runner ---
+
+/// A transcriber that takes a while and records how many transcriptions ran at once.
+struct Overlap {
+    active: std::sync::atomic::AtomicUsize,
+    most: std::sync::atomic::AtomicUsize,
+}
+
+impl crate::engine::Transcriber for Overlap {
+    fn describe(&self, opts: &crate::engine::TranscribeOpts) -> crate::transcript::model::EngineInfo {
+        FakeTranscriber::named("overlap").describe(opts)
+    }
+
+    fn transcribe(&self, wav: &std::path::Path, opts: &crate::engine::TranscribeOpts) -> anyhow::Result<crate::transcript::model::RawTranscript> {
+        use std::sync::atomic::Ordering::SeqCst;
+        let now = self.active.fetch_add(1, SeqCst) + 1;
+        self.most.fetch_max(now, SeqCst);
+        std::thread::sleep(Duration::from_millis(60));
+        self.active.fetch_sub(1, SeqCst);
+        FakeTranscriber::named("overlap").transcribe(wav, opts)
+    }
+}
+
+fn queued_recording(store: &TranscriptStore, jobs: &JobManager) -> Uuid {
+    let id = Uuid::new_v4();
+    let mut meta = RecordingMeta::new(id, "dev".into(), 16_000, 1);
+    meta.state = JobState::Recorded;
+    store.save_meta(&meta).unwrap();
+    wav::write_wav_pcm16(&store.audio_path(id), &vec![0.05f32; 16_000 * 2]).unwrap();
+    jobs.enqueue(id);
+    id
+}
+
+/// The single worker IS the one-job-at-a-time guarantee: three recordings queued at once are
+/// transcribed one after another, never two at the same time.
+#[test]
+fn jobs_run_one_at_a_time_on_the_worker() {
+    use crate::jobs::manager::Waited;
+    let dir = tempfile::tempdir().unwrap();
+    let config = test_config(dir.path().to_path_buf());
+    let store = Arc::new(TranscriptStore::open(config.recordings_dir()).unwrap());
+    let memory = Arc::new(crate::memory::MemoryStore::open(config.data_dir.join("memory.json")).unwrap());
+    let overlap = Arc::new(Overlap { active: Default::default(), most: Default::default() });
+    let engines = Arc::new(crate::engine::registry::Engines::single("overlap", None, overlap.clone()));
+    let jobs = JobManager::new(store.clone(), engines, config, memory);
+
+    let ids: Vec<Uuid> = (0..3).map(|_| queued_recording(&store, &jobs)).collect();
+    for id in ids {
+        assert!(matches!(jobs.wait_settled(id, Duration::from_secs(15)), Waited::Settled(m) if m.state == JobState::ReadyForReview));
+    }
+    assert_eq!(overlap.most.load(std::sync::atomic::Ordering::SeqCst), 1, "two transcriptions overlapped");
+}
+
+/// `wait_settled` answers for a caller with no page to poll: settled, timed out (the recording
+/// never reached the worker), or not found.
+#[test]
+fn wait_settled_reports_settled_timed_out_and_not_found() {
+    use crate::jobs::manager::Waited;
+    let dir = tempfile::tempdir().unwrap();
+    let config = test_config(dir.path().to_path_buf());
+    let store = Arc::new(TranscriptStore::open(config.recordings_dir()).unwrap());
+    let memory = Arc::new(crate::memory::MemoryStore::open(config.data_dir.join("memory.json")).unwrap());
+    let jobs = JobManager::new(store.clone(), fake_engines(), config, memory);
+
+    // Woken by the worker when the job ends — not by the timeout running out.
+    let done = queued_recording(&store, &jobs);
+    let started = std::time::Instant::now();
+    assert!(matches!(jobs.wait_settled(done, Duration::from_secs(15)), Waited::Settled(_)));
+    assert!(started.elapsed() < Duration::from_secs(5), "waited {:?}: the worker did not wake the waiter", started.elapsed());
+
+    let never = Uuid::new_v4();
+    let mut meta = RecordingMeta::new(never, "dev".into(), 16_000, 1);
+    meta.state = JobState::Recorded;
+    store.save_meta(&meta).unwrap();
+    let started = std::time::Instant::now();
+    assert!(matches!(jobs.wait_settled(never, Duration::from_millis(200)), Waited::TimedOut(m) if m.state == JobState::Recorded));
+    assert!(started.elapsed() >= Duration::from_millis(200));
+
+    assert!(matches!(jobs.wait_settled(Uuid::new_v4(), Duration::from_secs(1)), Waited::NotFound));
+}
+
+/// A host that drops the dictaphone (a game leaving a level) gets its engines back: the worker ends
+/// when the last handle is gone and releases the registry — which is what stops resident servers.
+#[test]
+fn dropping_the_manager_ends_the_worker_and_releases_the_engines() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = test_config(dir.path().to_path_buf());
+    let store = Arc::new(TranscriptStore::open(config.recordings_dir()).unwrap());
+    let memory = Arc::new(crate::memory::MemoryStore::open(config.data_dir.join("memory.json")).unwrap());
+    let engines = fake_engines();
+    let weak = Arc::downgrade(&engines);
+    let jobs = JobManager::new(store.clone(), engines, config, memory);
+    let id = queued_recording(&store, &jobs);
+    assert!(matches!(jobs.wait_settled(id, Duration::from_secs(15)), crate::jobs::manager::Waited::Settled(_)));
+    assert!(weak.upgrade().is_some(), "the running manager holds the engines");
+
+    drop(jobs);
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while weak.upgrade().is_some() && std::time::Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(weak.upgrade().is_none(), "the worker kept the engines alive after the last handle was dropped");
+}
+
+/// A transcriber that panics on its first call only.
+struct PanicsOnce(std::sync::atomic::AtomicBool);
+
+impl crate::engine::Transcriber for PanicsOnce {
+    fn describe(&self, opts: &crate::engine::TranscribeOpts) -> crate::transcript::model::EngineInfo {
+        FakeTranscriber::named("panics-once").describe(opts)
+    }
+
+    fn transcribe(&self, wav: &std::path::Path, opts: &crate::engine::TranscribeOpts) -> anyhow::Result<crate::transcript::model::RawTranscript> {
+        if !self.0.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            panic!("a bug in an engine (test)");
+        }
+        FakeTranscriber::named("panics-once").transcribe(wav, opts)
+    }
+}
+
+/// One panicking job does not stop the runner: the next recording is still transcribed (under
+/// tokio a panic ended only its own task; the single worker must not do worse).
+#[test]
+fn a_panicking_job_does_not_stop_the_runner() {
+    use crate::jobs::manager::Waited;
+    let dir = tempfile::tempdir().unwrap();
+    let config = test_config(dir.path().to_path_buf());
+    let store = Arc::new(TranscriptStore::open(config.recordings_dir()).unwrap());
+    let memory = Arc::new(crate::memory::MemoryStore::open(config.data_dir.join("memory.json")).unwrap());
+    let engine = Arc::new(PanicsOnce(std::sync::atomic::AtomicBool::new(false)));
+    let jobs = JobManager::new(store.clone(), Arc::new(crate::engine::registry::Engines::single("p", None, engine)), config, memory);
+
+    let first = queued_recording(&store, &jobs);
+    let second = queued_recording(&store, &jobs);
+    assert!(matches!(jobs.wait_settled(second, Duration::from_secs(15)), Waited::Settled(m) if m.state == JobState::ReadyForReview));
+    assert_eq!(store.get_meta(first).unwrap().state, JobState::Transcribing, "the panicked job stays where it was (REGISTER 24)");
 }

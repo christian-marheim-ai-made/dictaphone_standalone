@@ -398,7 +398,6 @@ dependencies = [
  "symphonia",
  "tempfile",
  "thiserror",
- "tokio",
  "tracing",
  "ureq",
  "uuid",

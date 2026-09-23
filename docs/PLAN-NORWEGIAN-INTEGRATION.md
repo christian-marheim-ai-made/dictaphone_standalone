@@ -313,7 +313,10 @@ Commits are on `main` (`git log`); the suite counts are re-run at each commit, n
 | S1b | `234dd9b` | silence judged against the recording's own speech level (SI-9, REGISTER 7) |
 | P1 | `23cd8a5` | the memory learns once per recording and is never silently emptied (REGISTER 1, 2) |
 | S0 + S2 | `8264b1d` | the fair bake-off bench; a model per language; read-only compare |
-| S3 + S5 | after `8264b1d` | resident servers; the wrong-language flag and re-transcribe |
+| — | `66ac404` | the suite never writes the owner's clipboard (REGISTER 18) |
+| S3 + S5 | `4187e74` | resident servers; the wrong-language check, judged by the model serving English (S5b) |
+| S4b oracle | `e64d31d` | the HTTP contract pinned: one scripted session, every response, byte-compared |
+| S4b L2 | after `e64d31d` | a runtime-free job runner: one worker thread, no tokio in the core |
 
 ### S3 live verification (2026-09-24, CPU-only engine, through the running app, throw-away data)
 

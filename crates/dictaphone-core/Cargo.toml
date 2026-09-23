@@ -13,8 +13,8 @@ test = false
 doc = false
 
 [dependencies]
-# async runtime (the job runner still spawns tasks; see PLAN-NORWEGIAN-INTEGRATION L2)
-tokio = { version = "1", features = ["full"] }
+# No async runtime: the job runner is one worker thread (PLAN-NORWEGIAN-INTEGRATION L2), so the core
+# embeds in a sync program, a game loop or an async app alike.
 
 # serialization / ids / time
 serde = { version = "1", features = ["derive"] }
