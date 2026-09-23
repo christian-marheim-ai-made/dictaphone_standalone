@@ -21,6 +21,7 @@ use dictaphone_core::engine::TranscribeOpts;
 use dictaphone_core::jobs::manager::JobManager;
 use dictaphone_core::memory;
 use dictaphone_core::transcript::flags::compute_flags;
+use dictaphone_core::transcript::lang::Lang;
 use dictaphone_core::transcript::model::EngineInfo;
 use dictaphone_core::transcript::store::TranscriptStore;
 
@@ -48,12 +49,21 @@ async fn main() -> anyhow::Result<()> {
         )
         .init();
 
-    let config = Config::from_env();
+    let mut config = Config::from_env();
 
-    // One-shot headless mode: `dictaphone transcribe <wav>` — transcribe a file and print the
-    // result (text, per-segment confidence, review flags). Handy on its own and the real-engine
-    // smoke test.
-    let args: Vec<String> = std::env::args().collect();
+    // `--lang <en|no|nn>` anywhere on the command line overrides DICTAPHONE_LANG (the default
+    // language for new recordings, and the language of `transcribe` / `bench`).
+    let mut args: Vec<String> = std::env::args().collect();
+    if let Some(i) = args.iter().position(|a| a == "--lang") {
+        let value = args.get(i + 1).cloned().context("usage: --lang <en|no|nn>")?;
+        config.language = Lang::parse(&value)
+            .with_context(|| format!("unknown language {value:?} (use en, no or nn)"))?;
+        args.drain(i..=i + 1);
+    }
+
+    // One-shot headless mode: `dictaphone transcribe <wav> [--lang no]` — transcribe a file and
+    // print the result (text, per-segment confidence, review flags). Handy on its own and the
+    // real-engine smoke test.
     if args.get(1).map(String::as_str) == Some("transcribe") {
         let path = args.get(2).context("usage: dictaphone transcribe <wav-file>")?;
         return run_oneshot(&config, Path::new(path));
@@ -92,7 +102,15 @@ async fn main() -> anyhow::Result<()> {
     let memory = Arc::new(memory::MemoryStore::open(config.memory_path.clone())?);
 
     let transcriber = build_transcriber(&config);
-    let engine_info = transcriber.describe();
+    // What a recording in the default language would run with (the status badge shows this).
+    let mut default_glossary = config.glossary.clone();
+    default_glossary.extend(memory.prompt_terms());
+    let engine_info = transcriber.describe(&TranscribeOpts {
+        language: config.language,
+        glossary: default_glossary,
+        timeout: Duration::from_secs(config.transcribe_timeout_secs),
+        work_dir: config.data_dir.clone(),
+    });
 
     let jobs = JobManager::new(store.clone(), transcriber, config.clone(), memory.clone());
     // Resume anything left mid-flight by a previous run.
@@ -119,10 +137,11 @@ async fn main() -> anyhow::Result<()> {
 
     tracing::info!("dictaphone listening on http://{}", config.bind_addr);
     tracing::info!(
-        "engine: {} / model {} ({})",
+        "engine: {} / model {} ({}) / default language {}",
         engine_info.name,
         engine_info.model,
-        config.engine_kind()
+        config.engine_kind(),
+        config.language
     );
     if config.engine_kind() == "fake" {
         tracing::warn!(
@@ -138,8 +157,15 @@ async fn main() -> anyhow::Result<()> {
 /// Transcribe a single WAV and print the result — headless one-shot mode + real-engine smoke test.
 fn run_oneshot(config: &Config, wav_path: &Path) -> anyhow::Result<()> {
     let transcriber = build_transcriber(config);
-    let info = transcriber.describe();
-    println!("engine: {} / model {}", info.name, info.model);
+    let work = std::env::temp_dir().join(format!("dictaphone-oneshot-{}", std::process::id()));
+    let opts = TranscribeOpts {
+        language: config.engine_language(),
+        glossary: config.glossary.clone(),
+        timeout: Duration::from_secs(config.transcribe_timeout_secs),
+        work_dir: work.clone(),
+    };
+    let info = transcriber.describe(&opts);
+    println!("engine: {} / model {} / language {}", info.name, info.model, opts.language);
     if config.engine_kind() == "fake" {
         eprintln!("(fake engine — set DICTAPHONE_WHISPER_BIN + DICTAPHONE_WHISPER_MODEL for real transcription)");
     }
@@ -156,17 +182,10 @@ fn run_oneshot(config: &Config, wav_path: &Path) -> anyhow::Result<()> {
         if q.near_silent { "  [near-silent]" } else { "" }
     );
 
-    let work = std::env::temp_dir().join(format!("dictaphone-oneshot-{}", std::process::id()));
     std::fs::create_dir_all(&work)?;
     let canon = work.join("audio.wav");
     wav::write_wav_pcm16(&canon, &samples)?;
 
-    let opts = TranscribeOpts {
-        language: config.engine_language(),
-        glossary: config.glossary.clone(),
-        timeout: Duration::from_secs(config.transcribe_timeout_secs),
-        work_dir: work.clone(),
-    };
     let started = std::time::Instant::now();
     let mut raw = transcriber.transcribe(&canon, &opts)?;
     let ms = started.elapsed().as_millis();
@@ -174,7 +193,7 @@ fn run_oneshot(config: &Config, wav_path: &Path) -> anyhow::Result<()> {
     for seg in &mut raw.segments {
         seg.no_speech_prob = analysis::segment_no_speech_proxy(&samples, seg.t0_ms, seg.t1_ms);
     }
-    let flags = compute_flags(&raw, &config.glossary, config.low_confidence_threshold);
+    let flags = compute_flags(&raw, opts.language.pack(), &config.glossary, config.low_confidence_threshold);
 
     println!("\n--- TRANSCRIPT ({ms} ms) ---\n{}\n", raw.text());
     println!("--- SEGMENTS ---");

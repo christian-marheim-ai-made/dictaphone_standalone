@@ -219,3 +219,15 @@ mark.correction { background: #5a4a7a; }
 kbd { background: var(--panel-2); border: 1px solid var(--border); border-radius: 4px; padding: 0 5px; font-size: 11px; font-family: var(--font); }
 
 .hidden { display: none !important; }
+
+/* Dictation language toggle (EN / NO / NN) + language badges */
+.seg-toggle { display: inline-flex; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; }
+.seg-toggle button {
+  background: var(--panel-2); color: var(--muted); border: none; padding: 8px 11px;
+  font-size: 13px; font-weight: 600; letter-spacing: 0.04em; cursor: pointer;
+}
+.seg-toggle button + button { border-left: 1px solid var(--border); }
+.seg-toggle button:hover { color: var(--text); }
+.seg-toggle button.active { background: var(--accent); color: #fff; }
+.badge-lang { color: var(--text); border-color: var(--accent); font-weight: 600; letter-spacing: 0.04em; }
+.rec-badges { display: inline-flex; gap: 4px; align-items: center; }

@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::jobs::state::JobState;
+use crate::transcript::lang::Lang;
 
 /// Metadata about the recognition run that produced a [`RawTranscript`]. Stamped onto every raw
 /// transcript so a later behavior change (new model, new flags) is always traceable (PLAN Risk 13).
@@ -173,6 +174,10 @@ pub struct RecordingMeta {
     /// Original capture sample rate (before normalization to 16 kHz).
     pub source_sample_rate: u32,
     pub source_channels: u16,
+    /// The dictation language chosen for this recording (never auto-detected; PLAN D19 as amended
+    /// by PLAN-NORWEGIAN-INTEGRATION §4.1). Records written before languages existed are English.
+    #[serde(default)]
+    pub language: Lang,
     pub state: JobState,
     pub quality: QualityReport,
     pub engine: Option<EngineInfo>,
@@ -196,6 +201,7 @@ impl RecordingMeta {
             device_name,
             source_sample_rate,
             source_channels,
+            language: Lang::default(),
             state: JobState::Recorded,
             quality: QualityReport::default(),
             engine: None,

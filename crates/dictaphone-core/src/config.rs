@@ -6,9 +6,23 @@
 
 use std::path::PathBuf;
 
+use crate::transcript::lang::Lang;
+
 /// Canonical sample rate every recording is normalized to before recognition. Whisper models are
 /// trained on 16 kHz mono audio.
 pub const CANONICAL_SAMPLE_RATE: u32 = 16_000;
+
+/// `DICTAPHONE_LANG` (en / no / nn, or a name such as `nynorsk`), defaulting to English. An
+/// unrecognized value is logged and ignored rather than guessed at.
+fn default_language() -> Lang {
+    match std::env::var("DICTAPHONE_LANG") {
+        Ok(v) => Lang::parse(&v).unwrap_or_else(|| {
+            tracing::warn!(value = %v, "DICTAPHONE_LANG not recognized (use en, no or nn); using en");
+            Lang::En
+        }),
+        Err(_) => Lang::En,
+    }
+}
 
 #[derive(Clone, Debug)]
 pub struct Config {
@@ -28,8 +42,9 @@ pub struct Config {
     pub low_confidence_threshold: f32,
     /// Domain vocabulary fed to whisper as an initial prompt to bias tricky terms.
     pub glossary: Vec<String>,
-    /// Dictation language, forced (never auto-detected) so a quiet clip can't flip languages.
-    pub language: String,
+    /// Default dictation language for new recordings (each recording carries its own; recognition is
+    /// always forced to it, never auto-detected, so a quiet clip can't flip languages).
+    pub language: Lang,
     /// Which recognition engine to use.
     pub engine: EngineConfig,
 }
@@ -83,7 +98,7 @@ impl Config {
             transcribe_timeout_secs: env_u64("DICTAPHONE_TRANSCRIBE_TIMEOUT_SECS", 1_800),
             low_confidence_threshold: env_f32("DICTAPHONE_LOW_CONF", 0.55),
             glossary: default_glossary(),
-            language: std::env::var("DICTAPHONE_LANG").unwrap_or_else(|_| "en".to_string()),
+            language: default_language(),
             engine,
         }
     }
@@ -96,9 +111,9 @@ impl Config {
         self.data_dir.join("approved")
     }
 
-    /// The forced dictation language code (e.g. "en").
-    pub fn engine_language(&self) -> String {
-        self.language.clone()
+    /// The default dictation language for new recordings.
+    pub fn engine_language(&self) -> Lang {
+        self.language
     }
 
     /// Human-readable engine kind for the UI ("fake" until a model is installed).

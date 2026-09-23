@@ -21,6 +21,7 @@ use dictaphone_core::audio::wav;
 use dictaphone_core::handoff;
 use dictaphone_core::jobs::state::JobState;
 use dictaphone_core::memory::{CorrectionEvent, GlossaryTerm};
+use dictaphone_core::transcript::lang::Lang;
 use dictaphone_core::transcript::model::{
     EditorialRevision, EngineInfo, Layer, RecordingMeta, Segment, VerbatimRevision,
 };
@@ -115,12 +116,25 @@ struct StatusResp {
     engine: EngineInfo,
     engine_kind: String,
     recording: bool,
+    /// The language new recordings get when the client does not choose one.
+    default_language: Lang,
+    /// Every dictation language the tool knows, for the client's toggle.
+    languages: Vec<LangInfo>,
+}
+
+#[derive(Serialize)]
+struct LangInfo {
+    code: Lang,
+    label: &'static str,
 }
 
 #[derive(Deserialize, Default)]
 struct StartReq {
     #[serde(default)]
     device_name: Option<String>,
+    /// Dictation language for this recording; the configured default when absent.
+    #[serde(default)]
+    language: Option<Lang>,
 }
 
 #[derive(Serialize)]
@@ -129,6 +143,7 @@ struct StartResp {
     device_name: String,
     sample_rate: u32,
     channels: u16,
+    language: Lang,
 }
 
 #[derive(Serialize)]
@@ -185,6 +200,8 @@ async fn status(State(st): State<Shared>) -> Json<StatusResp> {
         engine: st.engine_info.clone(),
         engine_kind: st.config.engine_kind().to_string(),
         recording,
+        default_language: st.config.language,
+        languages: Lang::ALL.iter().map(|&l| LangInfo { code: l, label: l.label() }).collect(),
     })
 }
 
@@ -239,6 +256,7 @@ async fn record_start(
     }
 
     let max = st.config.max_recording_secs;
+    let language = req.language.unwrap_or(st.config.language);
     let started = async {
         let recorder =
             tokio::task::spawn_blocking(move || Recorder::start(req.device_name, max)).await??;
@@ -246,7 +264,9 @@ async fn record_start(
         let id = Uuid::new_v4();
         let mut meta =
             RecordingMeta::new(id, info.device_name.clone(), info.sample_rate, info.channels);
+        meta.language = language;
         meta.state = JobState::Recording;
+        tracing::info!(%id, device = %info.device_name, %language, "record: started");
         st.store.save_meta(&meta)?;
         Ok::<_, AppError>((recorder, id, info))
     }
@@ -260,6 +280,7 @@ async fn record_start(
                 device_name: info.device_name,
                 sample_rate: info.sample_rate,
                 channels: info.channels,
+                language,
             }))
         }
         Err(e) => {
@@ -342,6 +363,9 @@ struct ImportQuery {
     ext: Option<String>,
     #[serde(default)]
     name: Option<String>,
+    /// Dictation language of the file; the configured default when absent.
+    #[serde(default)]
+    language: Option<Lang>,
 }
 
 /// Import an existing audio file (mp3/m4a/flac/wav/ogg): decode + normalize to canonical 16 kHz mono
@@ -370,7 +394,9 @@ async fn import(
 
     let name = q.name.unwrap_or_else(|| "file".to_string());
     let mut meta = RecordingMeta::new(id, format!("import: {name}"), rate, 1);
+    meta.language = q.language.unwrap_or(st.config.language);
     meta.state = JobState::Recorded;
+    tracing::info!(%id, file = %name, language = %meta.language, "import: queued");
     st.store.save_meta(&meta)?;
     st.jobs.enqueue(id);
     Ok(Json(IdResp { id }))
@@ -411,7 +437,7 @@ async fn put_verbatim(
     st.store.save_meta(&meta)?;
     // Learn recognition corrections from the raw → verbatim diff (suggestion-only; never editorial).
     if let Ok(Some(raw)) = st.store.read_raw(id) {
-        let _ = st.memory.learn(&raw.text(), &req.text);
+        let _ = st.memory.learn(&raw.text(), &req.text, meta.language);
     }
     Ok(Json(OkResp { ok: true }))
 }
@@ -487,6 +513,9 @@ struct RemoveTermReq {
 #[derive(Deserialize)]
 struct ForgetReq {
     recognized: String,
+    /// Forget only the row learned in this language; every language when absent.
+    #[serde(default)]
+    language: Option<Lang>,
 }
 
 async fn glossary_list(State(st): State<Shared>) -> Json<Vec<GlossaryTerm>> {
@@ -521,7 +550,7 @@ async fn corrections_forget(
     State(st): State<Shared>,
     Json(req): Json<ForgetReq>,
 ) -> Result<Json<OkResp>, AppError> {
-    st.memory.forget_correction(&req.recognized)?;
+    st.memory.forget_correction(&req.recognized, req.language)?;
     Ok(Json(OkResp { ok: true }))
 }
 

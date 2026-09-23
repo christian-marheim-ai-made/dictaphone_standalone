@@ -8,32 +8,40 @@
 //!   `avg_logprob`. So we derive segment confidence from the mean token probability, and leave
 //!   `no_speech_prob = 0` here — the job pipeline fills it from ground-truth audio energy instead.
 //!
-//! Hardening flags applied (PLAN §5): force English (`-l en`), disable prior-context carryover
-//! (`-mc 0`, the anti-repetition-loop lever), no-speech / logprob / entropy thresholds, temperature
-//! fallback, beam search, suppress non-speech tokens, an initial-prompt glossary, and Silero VAD
-//! (`--vad`) when a VAD model is configured. The GPU is used by default (a prebuilt cuBLAS binary
-//! needs only the NVIDIA driver).
+//! The hardening settings (PLAN §5) come from the one list in [`super::params::DecodeParams`] — the
+//! recording's forced language, no prior-context carryover (`-mc 0`, the anti-repetition-loop
+//! lever), no-speech / logprob / entropy thresholds, temperature fallback, beam search, suppressed
+//! non-speech tokens, an initial prompt in the recording's language, and Silero VAD (`--vad`) when a
+//! VAD model is configured — and `EngineInfo.flags` is rendered from that same list, so a transcript
+//! records exactly what was run. The GPU is used by default (a prebuilt cuBLAS binary needs only the
+//! NVIDIA driver); the CPU-only engine from `tools/make-cpu-engine.ps1` never touches it.
 
 use std::fs::File;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::OnceLock;
+use std::time::Duration;
 
 use anyhow::{bail, Context};
 use chrono::Utc;
 use serde::Deserialize;
 use wait_timeout::ChildExt;
 
+use super::params::DecodeParams;
 use super::{TranscribeOpts, Transcriber};
 use crate::config::WhisperCliConfig;
 use crate::transcript::model::{EngineInfo, RawTranscript, Segment, Token};
 
 pub struct WhisperCliTranscriber {
     cfg: WhisperCliConfig,
+    /// `v<version>-cli`, probed from the binary once (SI-8).
+    version: OnceLock<String>,
 }
 
 impl WhisperCliTranscriber {
     pub fn new(cfg: WhisperCliConfig) -> Self {
-        WhisperCliTranscriber { cfg }
+        WhisperCliTranscriber { cfg, version: OnceLock::new() }
     }
 
     fn model_name(&self) -> String {
@@ -50,54 +58,87 @@ impl WhisperCliTranscriber {
         std::fs::metadata(&self.cfg.model).ok().map(|m| format!("size:{}", m.len()))
     }
 
-    fn engine_info(&self, language: &str, flags: Vec<String>) -> EngineInfo {
+    /// The version the binary reports about itself, in the format transcripts have always carried
+    /// (`v1.9.1-cli`); `unknown-cli` if the probe fails.
+    fn engine_version(&self) -> String {
+        self.version
+            .get_or_init(|| {
+                probe_version(&self.cfg.binary)
+                    .map(|v| format!("v{v}-cli"))
+                    .unwrap_or_else(|| "unknown-cli".to_string())
+            })
+            .clone()
+    }
+
+    fn params(&self, opts: &TranscribeOpts) -> DecodeParams {
+        DecodeParams::hardened(opts.language, opts.prompt(), self.cfg.threads, self.cfg.vad_model.is_some())
+    }
+
+    fn engine_info(&self, language: &str, params: &DecodeParams) -> EngineInfo {
         EngineInfo {
             name: "whisper.cpp".to_string(),
             model: self.model_name(),
             model_sha256: self.model_fingerprint(),
-            engine_version: Some("v1.9.1-cli".to_string()),
-            flags,
+            engine_version: Some(self.engine_version()),
+            flags: params.display(),
             language: language.to_string(),
         }
     }
 
-    /// The hardening flag set (recorded on every transcript for reproducibility/drift detection).
-    fn hardening_flags(&self, opts: &TranscribeOpts) -> Vec<String> {
-        let mut f = vec![
-            format!("-l {}", opts.language),
-            "-mc 0".into(),   // max-context 0: no prior-text carryover (anti-loop)
-            "-nth 0.60".into(),
-            "-lpt -1.00".into(),
-            "-et 2.40".into(),
-            "-tp 0.00".into(),
-            "-tpi 0.20".into(),
-            "-bs 5".into(),
-            "-bo 5".into(),
-            "-sns".into(),
-            format!("-t {}", self.cfg.threads),
-        ];
-        if !opts.glossary.is_empty() {
-            f.push("--prompt <glossary>".into());
+    /// The full argument vector for one run (everything after the binary name).
+    fn command_args(&self, params: &DecodeParams, out_base: &Path, wav_path: &Path) -> Vec<std::ffi::OsString> {
+        let mut args: Vec<std::ffi::OsString> = vec!["-m".into(), self.cfg.model.clone().into()];
+        // Whisper mimics the initial prompt's style: a bare comma-list suppresses punctuation and
+        // casing in the output, so the language pack phrases the glossary as a punctuated sentence.
+        args.extend(params.cli_args().into_iter().map(Into::into));
+        if let Some(vad) = &self.cfg.vad_model {
+            args.push("-vm".into());
+            args.push(vad.clone().into());
         }
-        if self.cfg.vad_model.is_some() {
-            f.push("--vad".into());
-        }
-        f
+        args.push("-ojf".into());
+        args.push("-of".into());
+        args.push(out_base.as_os_str().to_owned());
+        args.push(wav_path.as_os_str().to_owned());
+        args
     }
 }
 
+/// Ask a whisper.cpp binary for its version (`--version`). The probe runs with
+/// `CUDA_VISIBLE_DEVICES=-1`, so even a cuBLAS build sees no GPU and cannot touch it, and it is
+/// killed if it has not answered within 10 s.
+pub fn probe_version(binary: &Path) -> Option<String> {
+    let mut child = Command::new(binary)
+        .arg("--version")
+        .env("CUDA_VISIBLE_DEVICES", "-1")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .ok()?;
+    if child.wait_timeout(Duration::from_secs(10)).ok()?.is_none() {
+        let _ = child.kill();
+        let _ = child.wait();
+        return None;
+    }
+    let mut text = String::new();
+    if let Some(mut out) = child.stdout.take() {
+        let _ = out.read_to_string(&mut text);
+    }
+    if let Some(mut err) = child.stderr.take() {
+        let _ = err.read_to_string(&mut text);
+    }
+    parse_version(&text)
+}
+
+fn parse_version(text: &str) -> Option<String> {
+    text.lines()
+        .find_map(|l| l.trim().strip_prefix("whisper.cpp version:").map(|v| v.trim().to_string()))
+        .filter(|v| !v.is_empty())
+}
+
 impl Transcriber for WhisperCliTranscriber {
-    fn describe(&self) -> EngineInfo {
-        let mut flags = vec![
-            "-l en".into(),
-            "-mc 0".into(),
-            "-sns".into(),
-            "-ojf".into(),
-        ];
-        if self.cfg.vad_model.is_some() {
-            flags.push("--vad".into());
-        }
-        self.engine_info("en", flags)
+    fn describe(&self, opts: &TranscribeOpts) -> EngineInfo {
+        self.engine_info(opts.language.code(), &self.params(opts))
     }
 
     fn transcribe(&self, wav_path: &Path, opts: &TranscribeOpts) -> anyhow::Result<RawTranscript> {
@@ -107,34 +148,15 @@ impl Transcriber for WhisperCliTranscriber {
         // Fresh scratch each run.
         let _ = std::fs::remove_file(&json_path);
 
+        let params = self.params(opts);
         let mut cmd = Command::new(&self.cfg.binary);
-        cmd.arg("-m").arg(&self.cfg.model);
-        cmd.args(["-l", &opts.language]);
-        cmd.args(["-mc", "0"]);
-        cmd.args(["-nth", "0.60"]);
-        cmd.args(["-lpt", "-1.00"]);
-        cmd.args(["-et", "2.40"]);
-        cmd.args(["-tp", "0.00"]);
-        cmd.args(["-tpi", "0.20"]);
-        cmd.args(["-bs", "5"]);
-        cmd.args(["-bo", "5"]);
-        cmd.arg("-sns");
-        cmd.args(["-t", &self.cfg.threads.to_string()]);
-        if !opts.glossary.is_empty() {
-            // Whisper mimics the initial prompt's style: a bare comma-list suppresses punctuation
-            // and casing in the output, so phrase the glossary as a well-punctuated sentence.
-            let prompt = format!(
-                "This is a clearly punctuated, properly capitalized dictation. Vocabulary: {}.",
-                opts.glossary.join(", ")
-            );
-            cmd.args(["--prompt", &prompt]);
-        }
-        if let Some(vad) = &self.cfg.vad_model {
-            cmd.arg("--vad").arg("-vm").arg(vad);
-        }
-        cmd.arg("-ojf");
-        cmd.arg("-of").arg(&out_base);
-        cmd.arg(wav_path);
+        cmd.args(self.command_args(&params, &out_base, wav_path));
+        tracing::info!(
+            model = %self.model_name(),
+            language = %opts.language,
+            flags = %params.display().join(" "),
+            "whisper-cli: starting run"
+        );
 
         // Redirect all console output to a log file (avoids pipe-buffer deadlock on long audio while
         // we enforce the timeout; preserves diagnostics on failure).
@@ -167,7 +189,7 @@ impl Transcriber for WhisperCliTranscriber {
         // may write no JSON. Treat that as an empty transcript, not an error.
         if !json_path.exists() {
             return Ok(RawTranscript {
-                engine: self.engine_info(&opts.language, self.hardening_flags(opts)),
+                engine: self.engine_info(opts.language.code(), &params),
                 segments: Vec::new(),
                 created_at: Utc::now(),
             });
@@ -182,13 +204,13 @@ impl Transcriber for WhisperCliTranscriber {
             .result
             .as_ref()
             .and_then(|r| r.language.clone())
-            .unwrap_or_else(|| opts.language.clone());
+            .unwrap_or_else(|| opts.language.code().to_string());
 
         let segments = map_segments(&parsed);
         let _ = std::fs::remove_file(&json_path);
 
         Ok(RawTranscript {
-            engine: self.engine_info(&language, self.hardening_flags(opts)),
+            engine: self.engine_info(&language, &params),
             segments,
             created_at: Utc::now(),
         })
@@ -294,6 +316,7 @@ struct CliToken {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::transcript::lang::Lang;
 
     // Shaped exactly like real whisper-cli v1.9.1 `-ojf` output (captured from ggml-large-v3 on
     // jfk.wav): a leading `[_BEG_]` special token, per-token `p`, ms offsets, plus a compact
@@ -364,5 +387,70 @@ mod tests {
         assert!(is_special("<|endoftext|>"));
         assert!(!is_special(" And"));
         assert!(!is_special("country."));
+    }
+
+    fn transcriber() -> WhisperCliTranscriber {
+        WhisperCliTranscriber::new(WhisperCliConfig {
+            binary: PathBuf::from("does-not-exist/whisper-cli.exe"),
+            model: PathBuf::from("models/ggml-large-v3.bin"),
+            vad_model: Some(PathBuf::from("models/ggml-silero-v5.1.2.bin")),
+            threads: 15,
+        })
+    }
+
+    fn opts(language: Lang) -> TranscribeOpts {
+        TranscribeOpts {
+            language,
+            glossary: vec!["Tokio".into()],
+            timeout: Duration::from_secs(1),
+            work_dir: PathBuf::from("work"),
+        }
+    }
+
+    /// PLAN §18 row 9, closed: what `describe()` reports IS what a run is launched with — both come
+    /// from the same `DecodeParams`, for every language.
+    #[test]
+    fn describe_reports_the_flags_the_command_line_runs() {
+        let t = transcriber();
+        for lang in Lang::ALL {
+            let o = opts(lang);
+            let info = t.describe(&o);
+            assert_eq!(info.language, lang.code());
+            assert!(info.flags.contains(&format!("-l {}", lang.code())), "{:?}", info.flags);
+            let args: Vec<String> = t
+                .command_args(&t.params(&o), Path::new("out"), Path::new("in.wav"))
+                .iter()
+                .map(|a| a.to_string_lossy().to_string())
+                .collect();
+            // Every recorded flag appears in the argument vector, in order.
+            let mut pos = 0;
+            for shown in &info.flags {
+                let flag = shown.split(' ').next().unwrap();
+                let at = args[pos..].iter().position(|a| a == flag).map(|p| p + pos);
+                assert!(at.is_some(), "{flag} recorded but not run: {args:?}");
+                pos = at.unwrap() + 1;
+            }
+        }
+    }
+
+    #[test]
+    fn a_norwegian_run_sends_the_norwegian_prompt() {
+        let t = transcriber();
+        let args: Vec<String> = t
+            .command_args(&t.params(&opts(Lang::No)), Path::new("out"), Path::new("in.wav"))
+            .iter()
+            .map(|a| a.to_string_lossy().to_string())
+            .collect();
+        let i = args.iter().position(|a| a == "--prompt").expect("prompt sent");
+        assert!(args[i + 1].starts_with("Dette er en diktering på norsk bokmål"), "{}", args[i + 1]);
+        assert_eq!(args[args.iter().position(|a| a == "-l").unwrap() + 1], "no");
+    }
+
+    #[test]
+    fn version_is_parsed_from_the_banner_and_a_missing_binary_is_unknown() {
+        let banner = "whisper.cpp version: 1.9.1\nload_backend: loaded CPU backend from x.dll\n";
+        assert_eq!(parse_version(banner).as_deref(), Some("1.9.1"));
+        assert_eq!(parse_version("nothing here"), None);
+        assert_eq!(transcriber().engine_version(), "unknown-cli");
     }
 }

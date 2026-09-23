@@ -8,13 +8,9 @@
 
 use serde::Serialize;
 
-/// The default marker phrases seeded into a fresh memory. Editable in the memory panel.
-pub const DEFAULT_MARKERS: &[&str] = &[
-    "so what i want you to do",
-    "here's what i want",
-    "the actual point is",
-    "my request is",
-];
+// The default marker phrases live in each language's pack (`transcript::lang`, e.g. "so what i want
+// you to do", "så det jeg vil at du skal gjøre", "så det eg vil at du skal gjere") and are seeded into
+// the voice memory, where they stay editable. This module only matches whatever list it is given.
 
 #[derive(Clone, Debug, Serialize)]
 pub struct StructuredText {
@@ -74,7 +70,12 @@ fn find_split(text: &str, markers: &[String]) -> Option<(usize, String)> {
     if words.is_empty() {
         return None;
     }
-    let mut best: Option<(usize, usize, String)> = None; // (char_start, marker_len, marker)
+    // (index of the match's last word, marker length in words, char start, marker). The match that
+    // ENDS last wins, so a restatement beats an earlier statement; when two matches end on the same
+    // word, one marker is a suffix of the other ("så det jeg vil at du skal gjøre" contains "det jeg
+    // vil at du skal gjøre") and the longer one wins — otherwise its leading word ("Så") would be
+    // split off into the context.
+    let mut best: Option<(usize, usize, usize, String)> = None;
     for marker in markers {
         let keys = marker_keys(marker);
         if keys.is_empty() || keys.len() > words.len() {
@@ -83,10 +84,10 @@ fn find_split(text: &str, markers: &[String]) -> Option<(usize, String)> {
         // Last occurrence of this marker's word sequence.
         for i in (0..=(words.len() - keys.len())).rev() {
             if (0..keys.len()).all(|j| words[i + j].key == keys[j]) {
-                let cand = (words[i].start, keys.len(), marker.clone());
+                let cand = (i + keys.len() - 1, keys.len(), words[i].start, marker.clone());
                 let better = match &best {
                     None => true,
-                    Some((s, l, _)) => cand.0 > *s || (cand.0 == *s && cand.1 > *l),
+                    Some((end, len, _, _)) => cand.0 > *end || (cand.0 == *end && cand.1 > *len),
                 };
                 if better {
                     best = Some(cand);
@@ -95,7 +96,7 @@ fn find_split(text: &str, markers: &[String]) -> Option<(usize, String)> {
             }
         }
     }
-    best.map(|(s, _, m)| (s, m))
+    best.map(|(_, _, s, m)| (s, m))
 }
 
 /// Split `text` at the last marker into context + request and format an editorial draft.
@@ -123,7 +124,42 @@ mod tests {
     use super::*;
 
     fn markers() -> Vec<String> {
-        DEFAULT_MARKERS.iter().map(|m| m.to_string()).collect()
+        crate::transcript::lang::all_default_markers()
+    }
+
+    #[test]
+    fn bokmal_and_nynorsk_markers_split_norwegian_dictation() {
+        let bm = "Jeg tenker høyt om cache-designet, kanskje Redis er overkill. \
+                  Så det jeg vil at du skal gjøre er å starte med et enkelt map i minnet.";
+        let s = structure_text(bm, &markers()).expect("bokmål marker");
+        assert_eq!(s.marker, "så det jeg vil at du skal gjøre");
+        assert!(s.context.starts_with("Jeg tenker høyt"));
+        assert!(s.request.starts_with("Så det jeg vil at du skal gjøre"));
+
+        // What Nynorsk mode writes for a Bergensk speaker saying "så det eg vil at du ska gjere".
+        let nn = "Eg tenkjer høgt her. Så, det eg vil at du skal gjere, er å starte med eit map.";
+        let s = structure_text(nn, &markers()).expect("nynorsk marker despite the commas");
+        assert_eq!(s.marker, "så det eg vil at du skal gjere");
+        assert_eq!(s.context, "Eg tenkjer høgt her.");
+    }
+
+    #[test]
+    fn a_marker_nested_inside_a_longer_one_does_not_split_off_its_first_word() {
+        // The owner's own marker list may nest phrases in any language.
+        let markers = vec!["what i want you to do".to_string(), "so what i want you to do".to_string()];
+        let s = structure_text("Thinking aloud. So what I want you to do is ship it.", &markers).unwrap();
+        assert_eq!(s.marker, "so what i want you to do");
+        assert_eq!(s.context, "Thinking aloud.");
+        // Without the leading "so", the shorter marker still matches on its own.
+        let s = structure_text("Thinking aloud. What I want you to do is ship it.", &markers).unwrap();
+        assert_eq!(s.marker, "what i want you to do");
+        // And a later restatement still beats an earlier, longer statement.
+        let s = structure_text(
+            "So what I want you to do is A. Hmm. What I want you to do is B.",
+            &markers,
+        )
+        .unwrap();
+        assert!(s.request.contains("is B") && s.context.contains("is A"), "{s:?}");
     }
 
     #[test]

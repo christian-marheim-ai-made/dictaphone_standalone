@@ -16,11 +16,6 @@ use crate::audio::capture::Recorder;
 use crate::audio::wav;
 use crate::config::Config;
 
-const NEGATIONS: &[&str] = &[
-    "no", "not", "never", "none", "nobody", "nothing", "nowhere", "neither", "nor", "cannot",
-    "without", "unless",
-];
-
 fn core(word: &str) -> String {
     word.trim_matches(|c: char| matches!(c, '.' | ',' | '!' | '?' | ';' | ':' | '"' | '\'' | '(' | ')'))
         .to_lowercase()
@@ -104,6 +99,9 @@ fn transcribe_file(config: &Config, wav_path: &Path) -> Result<String> {
 /// Run the benchmark over a corpus directory and print a report.
 pub fn run_bench(config: &Config, dir: &Path) -> Result<()> {
     let glossary_lower: Vec<String> = config.glossary.iter().map(|g| g.to_lowercase()).collect();
+    // Negations are counted with the language pack's word list (the English list is the one this
+    // bench always used; suffixes such as "n't" are deliberately not counted here).
+    let pack = config.engine_language().pack();
 
     let mut clips = Vec::new();
     let mut entries: Vec<_> = std::fs::read_dir(dir)
@@ -141,7 +139,7 @@ pub fn run_bench(config: &Config, dir: &Path) -> Result<()> {
             ref_word_count: ref_w.len(),
             wer: word_error_rate(&ref_w, &hyp_w),
             number_err: class_error(&ref_w, &hyp_w, is_number),
-            negation_err: class_error(&ref_w, &hyp_w, |w| NEGATIONS.contains(&w)),
+            negation_err: class_error(&ref_w, &hyp_w, |w| pack.negations.contains(&w)),
             glossary_err: class_error(&ref_w, &hyp_w, |w| glossary_lower.iter().any(|g| g.as_str() == w)),
             hallucinated_on_silence: is_silence_clip && !hyp_w.is_empty(),
             hyp,
@@ -358,7 +356,8 @@ mod tests {
         // numbers in ref: 15, 50 -> 15 missing => 1/2
         assert_eq!(class_error(&r, &h, is_number), Some((1, 2)));
         // negations in ref: not -> present => 0/1
-        assert_eq!(class_error(&r, &h, |w| NEGATIONS.contains(&w)), Some((0, 1)));
+        let neg = crate::transcript::lang::Lang::En.pack().negations;
+        assert_eq!(class_error(&r, &h, |w| neg.contains(&w)), Some((0, 1)));
         // no glossary tokens in ref -> None
         assert_eq!(class_error(&r, &h, |w| ["tokio"].contains(&w)), None);
     }

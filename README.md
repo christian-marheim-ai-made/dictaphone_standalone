@@ -25,6 +25,12 @@ under `data/<profile>/approved/`. Each profile keeps its own recordings; the voi
 
 - **Record** live, or **Import** an existing audio file (MP3 / M4A / FLAC / WAV / OGG — decoded
   in-process, no ffmpeg).
+- **English and Norwegian.** An **EN / NO / NN** toggle (key `L`) sets each recording's language:
+  NO writes Bokmål, NN writes Nynorsk — from the same (dialect) speech. The recognizer is always
+  forced to that language (never auto-detected), gets a prompt in that language, and the review
+  flags use that language's negations (`ikke`/`ikkje`), numbers (`femten`/`femti`), dates
+  (`i morgon`, `04.03.2026`) and known silence hallucinations ("Teksting av Nicolai Winther").
+  Learned corrections are kept per language; the glossary is shared.
 - **Pause/resume** while recording (a pause simply drops out — no silence recorded).
 - **Personal memory**: an editable **glossary** (biases recognition) and **learned corrections** —
   when you fix a mishearing in the Verbatim layer, the tool remembers and *suggests* that correction
@@ -32,8 +38,8 @@ under `data/<profile>/approved/`. Each profile keeps its own recordings; the voi
   **Apply** button that inserts the fix into the Verbatim text in one click.
 - **Review** with a grouped queue (silence, low-confidence, numbers, dates, negations, glossary,
   suggestions), segment playback, and a waveform.
-- **Keyboard shortcuts**: `R` record/stop · `P` pause · `Esc` cancel/close · `1/2/3` switch tabs ·
-  `Ctrl+Enter` approve. Plus find-and-replace in the editor.
+- **Keyboard shortcuts**: `R` record/stop · `P` pause · `L` cycle language · `Esc` cancel/close ·
+  `1/2/3` switch tabs · `Ctrl+Enter` approve. Plus find-and-replace in the editor.
 - **Think-aloud mode**: ramble your thought process, then say a marker phrase — by default
   **"so what I want you to do…"** — and the **✂ Structure from marker** button (Editorial tab)
   splits the transcript into `Context (loose, non-binding)` vs `Request (authoritative)`. The
@@ -53,6 +59,7 @@ $env:DICTAPHONE_WHISPER_BIN='...\bin\whisper-cublas\Release\whisper-cli.exe'
 $env:DICTAPHONE_WHISPER_MODEL='...\models\ggml-large-v3.bin'
 $env:DICTAPHONE_VAD_MODEL='...\models\ggml-silero-v5.1.2.bin'
 dictaphone transcribe path\to\audio.wav     # transcript + per-segment confidence + flags
+dictaphone transcribe clip.wav --lang no    # …in Norwegian (Bokmål); nn = Nynorsk
 dictaphone bench-record benchmark\mine      # guided: records a corpus of your voice (Enter=start/stop)
 dictaphone bench benchmark\mine             # WER + number/negation/glossary error rates + silence check
 ```
@@ -95,13 +102,16 @@ The engineering is in transcription quality, not plumbing. Against the real fail
 | `DICTAPHONE_MEMORY` | `<data>\..\memory-shared.json` | The shared voice memory (glossary, corrections, markers) |
 | `DICTAPHONE_WEB` | `web` | Static UI directory |
 | `DICTAPHONE_BIND` | `127.0.0.1:7867` | Loopback bind address |
-| `DICTAPHONE_LANG` | `en` | Forced dictation language |
+| `DICTAPHONE_LANG` | `en` | Default language for new recordings: `en`, `no` (Bokmål) or `nn` (Nynorsk); also `--lang` on the command line |
 | `DICTAPHONE_LOW_CONF` | `0.55` | Below this avg token-prob, a segment is flagged |
 | `DICTAPHONE_MAX_RECORDING_SECS` | `3600` | Hard cap on a recording |
 | `DICTAPHONE_TRANSCRIBE_TIMEOUT_SECS` | `1800` | Kill the recognizer after this |
 
 If the whisper binary/model aren't set, the app runs on a built-in **fake engine** — recording,
-review, and handoff all work with placeholder text (useful for UI work).
+review, and handoff all work with placeholder text in the chosen language (useful for UI work).
+`.\tools\preview-fake.ps1` runs the page that way on port 7877 with throw-away data under `%TEMP%`
+(import a fixture instead of recording). `.\tools\make-cpu-engine.ps1` derives a CPU-only engine
+(`bin\whisper-cpu`) that never touches the GPU.
 
 ## Data layout (all local, git-ignored)
 

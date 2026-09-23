@@ -18,6 +18,12 @@
   <section id="record-panel" class="panel">
     <div class="record-row">
       <select id="device-select" title="input device"></select>
+      <div id="lang-toggle" class="seg-toggle" role="group" aria-label="Dictation language"
+           title="Dictation language for the next recording or import (L cycles)">
+        <button type="button" data-lang="en" aria-pressed="false">EN</button>
+        <button type="button" data-lang="no" aria-pressed="false">NO</button>
+        <button type="button" data-lang="nn" aria-pressed="false">NN</button>
+      </div>
       <button id="record-btn" class="btn btn-primary">● Record</button>
       <button id="pause-btn" class="btn btn-ghost hidden">⏸ Pause</button>
       <button id="cancel-btn" class="btn btn-ghost hidden">Discard</button>

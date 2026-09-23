@@ -95,6 +95,22 @@ impl JobManager {
     }
 
     async fn run(&self, id: Uuid) -> anyhow::Result<()> {
+        // The recording's own language drives the recognizer, the prompt, the flags and the
+        // suggestions (never auto-detected; records from before languages existed are English).
+        let language = self.store.get_meta(id).map(|m| m.language).unwrap_or_default();
+        let pack = language.pack();
+
+        // Bias the recognizer with the built-in defaults plus the user's personal glossary.
+        let mut prompt_glossary = self.config.glossary.clone();
+        prompt_glossary.extend(self.memory.prompt_terms());
+        let opts = TranscribeOpts {
+            language,
+            glossary: prompt_glossary,
+            timeout: Duration::from_secs(self.config.transcribe_timeout_secs),
+            work_dir: self.store.dir(id),
+        };
+        tracing::info!(%id, %language, glossary_terms = opts.glossary.len(), "job: start");
+
         // --- Normalize: load canonical audio + quality report ---
         self.set_state(id, JobState::Normalizing);
         let audio_path = self.store.audio_path(id);
@@ -111,7 +127,7 @@ impl JobManager {
         // If the audio is essentially silent, don't waste a recognition pass on it (PLAN §5):
         // produce an empty transcript + one explanatory flag and go straight to review.
         if quality.near_silent {
-            let engine = self.transcriber.describe();
+            let engine = self.transcriber.describe(&opts);
             let raw = RawTranscript { engine: engine.clone(), segments: Vec::new(), created_at: Utc::now() };
             self.store.write_raw(id, &raw)?;
             if let Some(mut meta) = self.store.get_meta(id) {
@@ -138,15 +154,6 @@ impl JobManager {
         let _permit = self.sem.acquire().await.expect("semaphore closed");
         self.set_state(id, JobState::Transcribing);
 
-        // Bias the recognizer with the built-in defaults plus the user's personal glossary.
-        let mut prompt_glossary = self.config.glossary.clone();
-        prompt_glossary.extend(self.memory.prompt_terms());
-        let opts = TranscribeOpts {
-            language: self.config.engine_language(),
-            glossary: prompt_glossary,
-            timeout: Duration::from_secs(self.config.transcribe_timeout_secs),
-            work_dir: self.store.dir(id),
-        };
         let transcriber = self.transcriber.clone();
         let ap = audio_path.clone();
         let started = Instant::now();
@@ -162,10 +169,11 @@ impl JobManager {
         }
         let mut flag_glossary = self.config.glossary.clone();
         flag_glossary.extend(self.memory.flag_terms());
-        let mut flags = compute_flags(&raw, &flag_glossary, self.config.low_confidence_threshold);
+        let mut flags = compute_flags(&raw, pack, &flag_glossary, self.config.low_confidence_threshold);
 
-        // Surface (never auto-apply) corrections you've made before that appear in this transcript.
-        for s in self.memory.suggest(&raw.text()) {
+        // Surface (never auto-apply) corrections you've made before, in this language, that appear
+        // in this transcript.
+        for s in self.memory.suggest(&raw.text(), language) {
             flags.push(ReviewFlag {
                 kind: FlagKind::Correction,
                 segment_index: None,

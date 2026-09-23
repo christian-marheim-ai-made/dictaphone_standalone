@@ -3,48 +3,11 @@
 //!
 //! Everything here is deterministic and dependency-free (no regex crate): we scan the recognized
 //! text and the model's own uncertainty signals. Over-flagging is fine — a flag is an invitation to
-//! look, never an automatic edit.
+//! look, never an automatic edit. Which words count as negations, numbers, dates and stock
+//! hallucinations comes from the recording's [`LanguagePack`] (`transcript::lang`).
 
+use crate::transcript::lang::LanguagePack;
 use crate::transcript::model::{FlagKind, RawTranscript, ReviewFlag};
-
-const NEGATIONS: &[&str] = &[
-    "no", "not", "never", "none", "nobody", "nothing", "nowhere", "neither", "nor", "cannot",
-    "without", "unless",
-];
-
-const MONTHS: &[&str] = &[
-    "january", "february", "march", "april", "may", "june", "july", "august", "september",
-    "october", "november", "december", "jan", "feb", "mar", "apr", "jun", "jul", "aug", "sep",
-    "sept", "oct", "nov", "dec",
-];
-
-const WEEKDAYS: &[&str] = &[
-    "monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday", "today",
-    "tomorrow", "yesterday",
-];
-
-const NUMBER_WORDS: &[&str] = &[
-    "zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten",
-    "eleven", "twelve", "thirteen", "fourteen", "fifteen", "sixteen", "seventeen", "eighteen",
-    "nineteen", "twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety",
-    "hundred", "thousand", "million", "billion",
-];
-
-/// Phrases Whisper is well known to hallucinate over silence/noise (from its training on captioned
-/// media). Matched case-insensitively against a whole segment; only flagged when the underlying
-/// audio is also quiet, so a genuinely spoken "thank you" is not flagged.
-const HALLUCINATION_PHRASES: &[&str] = &[
-    "thank you", "thank you.", "thanks for watching", "thanks for watching!",
-    "thank you for watching", "please subscribe", "like and subscribe", "you", "bye",
-    "see you next time", "subtitles by the amara.org community",
-];
-
-fn is_common_hallucination(text: &str) -> bool {
-    let t = text.trim().trim_end_matches(['.', '!', '?']).to_lowercase();
-    HALLUCINATION_PHRASES
-        .iter()
-        .any(|p| p.trim_end_matches(['.', '!', '?']) == t)
-}
 
 /// A whitespace-delimited word with its character offsets in the full text.
 struct Word {
@@ -87,13 +50,28 @@ fn core(word: &str) -> String {
         .to_lowercase()
 }
 
-fn looks_like_date(w: &str) -> bool {
+/// `4.3`, `04.03`, `04.03.2026` — day.month[.year] (the Norwegian way of writing dates).
+fn looks_like_dotted_date(c: &str) -> bool {
+    let parts: Vec<&str> = c.split('.').collect();
+    if !(2..=3).contains(&parts.len()) || parts.iter().any(|p| p.is_empty() || !p.chars().all(|ch| ch.is_ascii_digit())) {
+        return false;
+    }
+    let day: u32 = parts[0].parse().unwrap_or(0);
+    let month: u32 = parts[1].parse().unwrap_or(0);
+    let year_ok = parts.get(2).map(|y| y.len() == 2 || y.len() == 4).unwrap_or(true);
+    (1..=31).contains(&day) && (1..=12).contains(&month) && year_ok
+}
+
+fn looks_like_date(w: &str, pack: &LanguagePack) -> bool {
     let c = core(w);
-    if MONTHS.contains(&c.as_str()) || WEEKDAYS.contains(&c.as_str()) {
+    if pack.is_date_word(&c) {
         return true;
     }
     // hh:mm, dd/mm, mm/dd/yyyy
     if (c.contains(':') || c.contains('/')) && c.chars().any(|ch| ch.is_ascii_digit()) {
+        return true;
+    }
+    if pack.dotted_dates && looks_like_dotted_date(&c) {
         return true;
     }
     // bare 4-digit year
@@ -105,17 +83,16 @@ fn looks_like_date(w: &str) -> bool {
     false
 }
 
-fn looks_like_number(w: &str) -> bool {
+fn looks_like_number(w: &str, pack: &LanguagePack) -> bool {
     let c = core(w);
     if c.chars().any(|ch| ch.is_ascii_digit()) {
         return true;
     }
-    NUMBER_WORDS.contains(&c.as_str())
+    pack.is_number_word(&c)
 }
 
-fn is_negation(w: &str) -> bool {
-    let c = core(w);
-    NEGATIONS.contains(&c.as_str()) || c.ends_with("n't")
+fn is_negation(w: &str, pack: &LanguagePack) -> bool {
+    pack.is_negation(&core(w))
 }
 
 /// Build the full text plus each segment's [start,end) char range within it, using the same joining
@@ -145,9 +122,23 @@ fn segment_at(ranges: &[(usize, usize, usize)], pos: usize) -> Option<usize> {
     ranges.iter().find(|(_, s, e)| pos >= *s && pos < *e).map(|(idx, _, _)| *idx)
 }
 
-/// Compute all review flags for a raw transcript. `glossary` biases proper-noun flagging;
-/// `low_conf` is the average-probability threshold below which a segment is flagged for review.
-pub fn compute_flags(raw: &RawTranscript, glossary: &[String], low_conf: f32) -> Vec<ReviewFlag> {
+/// Length of the first phrase in `phrases` whose word cores match the words starting at `i`.
+fn phrase_at(cores: &[String], i: usize, phrases: &[&[&str]]) -> Option<usize> {
+    phrases.iter().find_map(|p| {
+        let n = p.len();
+        (n > 0 && i + n <= cores.len() && (0..n).all(|k| cores[i + k] == p[k])).then_some(n)
+    })
+}
+
+/// Compute all review flags for a raw transcript. `pack` is the recording's language; `glossary`
+/// biases proper-noun flagging; `low_conf` is the average-probability threshold below which a
+/// segment is flagged for review.
+pub fn compute_flags(
+    raw: &RawTranscript,
+    pack: &LanguagePack,
+    glossary: &[String],
+    low_conf: f32,
+) -> Vec<ReviewFlag> {
     let (full, ranges) = full_text_with_ranges(raw);
     let mut flags = Vec::new();
 
@@ -161,7 +152,7 @@ pub fn compute_flags(raw: &RawTranscript, glossary: &[String], low_conf: f32) ->
         let snippet = seg.text.trim().to_string();
         // Likely non-speech: high non-speech signal, or a stock hallucination phrase over quiet
         // audio. These are the classic "text that was never spoken" cases (PLAN §5).
-        let phrase_halluc = is_common_hallucination(&snippet);
+        let phrase_halluc = pack.is_hallucination_phrase(&snippet);
         if seg.no_speech_prob >= 0.60 || (phrase_halluc && seg.no_speech_prob >= 0.40) {
             let why = if phrase_halluc {
                 format!(
@@ -195,17 +186,44 @@ pub fn compute_flags(raw: &RawTranscript, glossary: &[String], low_conf: f32) ->
 
     // --- Word-level high-impact terms ---
     let words = tokenize(&full);
-    for w in &words {
+    let cores: Vec<String> = words.iter().map(|w| core(&w.text)).collect();
+    let chars: Vec<char> = full.chars().collect();
+    let mut i = 0;
+    while i < words.len() {
+        // Multi-word terms first ("i morgen", "med mindre"); their words are not re-checked alone.
+        let phrase = phrase_at(&cores, i, pack.date_phrases)
+            .map(|n| (n, FlagKind::Date, "date/time — verify"))
+            .or_else(|| {
+                phrase_at(&cores, i, pack.negation_phrases)
+                    .map(|n| (n, FlagKind::Negation, "negation — a dropped negation reverses meaning"))
+            });
+        if let Some((n, kind, note)) = phrase {
+            let (s, e) = (words[i].start, words[i + n - 1].end);
+            flags.push(ReviewFlag {
+                kind,
+                segment_index: segment_at(&ranges, s),
+                char_start: s,
+                char_end: e,
+                snippet: chars[s..e].iter().collect(),
+                note: note.to_string(),
+                replacement: None,
+            });
+            i += n;
+            continue;
+        }
+
+        let w = &words[i];
         let seg = segment_at(&ranges, w.start);
-        let (kind, note) = if looks_like_date(&w.text) {
+        let (kind, note) = if looks_like_date(&w.text, pack) {
             (FlagKind::Date, "date/time — verify")
-        } else if looks_like_number(&w.text) {
+        } else if looks_like_number(&w.text, pack) {
             (FlagKind::Number, "number — verify (e.g. 15 vs 50)")
-        } else if is_negation(&w.text) {
+        } else if is_negation(&w.text, pack) {
             (FlagKind::Negation, "negation — a dropped 'not' reverses meaning")
-        } else if glossary.iter().any(|g| g.to_lowercase() == core(&w.text)) {
+        } else if glossary.iter().any(|g| g.to_lowercase() == cores[i]) {
             (FlagKind::GlossaryTerm, "glossary term — check spelling/case")
         } else {
+            i += 1;
             continue;
         };
         flags.push(ReviewFlag {
@@ -217,6 +235,7 @@ pub fn compute_flags(raw: &RawTranscript, glossary: &[String], low_conf: f32) ->
             note: note.to_string(),
             replacement: None,
         });
+        i += 1;
     }
 
     // --- Repetition loops (classic Whisper artifact) ---
@@ -229,6 +248,7 @@ pub fn compute_flags(raw: &RawTranscript, glossary: &[String], low_conf: f32) ->
 #[allow(clippy::items_after_test_module)]
 mod tests {
     use super::*;
+    use crate::transcript::lang::{Lang, EN, NN, NO};
     use crate::transcript::model::{EngineInfo, RawTranscript, Segment};
     use chrono::Utc;
 
@@ -252,10 +272,14 @@ mod tests {
         fs.iter().map(|f| f.kind).collect()
     }
 
+    fn pairs(fs: &[ReviewFlag]) -> Vec<(FlagKind, String)> {
+        fs.iter().map(|f| (f.kind, f.snippet.clone())).collect()
+    }
+
     #[test]
     fn flags_numbers_negations_glossary_dates() {
         let r = raw(vec![seg(0, "We use Tokio and need 15 workers by March, not 50.", 0.95, 0.0)]);
-        let f = compute_flags(&r, &["Tokio".to_string()], 0.55);
+        let f = compute_flags(&r, &EN, &["Tokio".to_string()], 0.55);
         let k = kinds(&f);
         assert!(k.contains(&FlagKind::GlossaryTerm), "Tokio should flag");
         assert!(k.contains(&FlagKind::Number), "15/50 should flag");
@@ -266,7 +290,7 @@ mod tests {
     #[test]
     fn flags_low_confidence_and_repetition() {
         let r = raw(vec![seg(0, "the the the the plan", 0.30, 0.0)]);
-        let f = compute_flags(&r, &[], 0.55);
+        let f = compute_flags(&r, &EN, &[], 0.55);
         let k = kinds(&f);
         assert!(k.contains(&FlagKind::LowConfidence), "low avg_prob should flag");
         assert!(k.contains(&FlagKind::Repetition), "repeated word should flag");
@@ -276,7 +300,7 @@ mod tests {
     fn silence_takes_precedence_over_low_confidence() {
         // High no_speech + a stock hallucination phrase => Silence, not LowConfidence.
         let r = raw(vec![seg(0, "Thank you.", 0.50, 0.9)]);
-        let f = compute_flags(&r, &[], 0.55);
+        let f = compute_flags(&r, &EN, &[], 0.55);
         let k = kinds(&f);
         assert!(k.contains(&FlagKind::Silence));
         assert!(!k.contains(&FlagKind::LowConfidence));
@@ -285,7 +309,7 @@ mod tests {
     #[test]
     fn clean_confident_speech_has_no_uncertainty_flags() {
         let r = raw(vec![seg(0, "Let us proceed with the plan today.", 0.96, 0.0)]);
-        let f = compute_flags(&r, &[], 0.55);
+        let f = compute_flags(&r, &EN, &[], 0.55);
         let k = kinds(&f);
         assert!(!k.contains(&FlagKind::LowConfidence));
         assert!(!k.contains(&FlagKind::Silence));
@@ -303,7 +327,7 @@ mod tests {
             seg(1, "Not 15 workers.", 0.95, 0.0),
         ]);
         let full: Vec<char> = r.text().chars().collect();
-        let flags = compute_flags(&r, &["Tokio".to_string()], 0.55);
+        let flags = compute_flags(&r, &EN, &["Tokio".to_string()], 0.55);
         let word_kinds =
             [FlagKind::Number, FlagKind::Date, FlagKind::Negation, FlagKind::GlossaryTerm];
         let mut checked = 0;
@@ -315,6 +339,109 @@ mod tests {
             }
         }
         assert!(checked >= 3, "expected Tokio/Not/15 word flags, got {checked}");
+    }
+
+    /// ISOLATION ROW (S1): the English flags for the fake engine's transcript are exactly the list
+    /// the tool produced before language packs existed (captured from `dictaphone transcribe` on
+    /// the fake engine, 2026-09-23, with the default glossary).
+    #[test]
+    fn english_flags_for_the_fake_transcript_are_unchanged_by_language_packs() {
+        let r = raw(vec![
+            seg(0, "We should possibly use Tokio for the async runtime.", 0.94, 0.00),
+            seg(1, "I am not sure we need more than 15 workers by March.", 0.71, 0.00),
+            seg(2, "the the the the plan", 0.41, 0.00),
+            seg(3, "Thank you.", 0.55, 0.00),
+        ]);
+        let glossary: Vec<String> = [
+            "Rust", "Tokio", "Postgres", "PostgreSQL", "SQLite", "Bevy", "Cargo", "clippy", "async",
+            "WGSL", "GPU", "whisper.cpp", "Whisper", "Anthropic", "Claude",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        let got = pairs(&compute_flags(&r, Lang::En.pack(), &glossary, 0.55));
+        let want: Vec<(FlagKind, String)> = vec![
+            (FlagKind::LowConfidence, "the the the the plan".into()),
+            (FlagKind::GlossaryTerm, "Tokio".into()),
+            (FlagKind::GlossaryTerm, "async".into()),
+            (FlagKind::Negation, "not".into()),
+            (FlagKind::Number, "15".into()),
+            (FlagKind::Date, "March.".into()),
+            (FlagKind::Repetition, "the ×4".into()),
+        ];
+        assert_eq!(got, want);
+    }
+
+    #[test]
+    fn bokmal_numbers_negations_and_dates_flag() {
+        let r = raw(vec![seg(
+            0,
+            "Vi trenger femten servere, ikke femti, og lanseringen er fjerde mars klokka halv ti.",
+            0.95,
+            0.0,
+        )]);
+        let p = pairs(&compute_flags(&r, &NO, &[], 0.55));
+        assert!(p.contains(&(FlagKind::Number, "femten".into())), "{p:?}");
+        assert!(p.contains(&(FlagKind::Number, "femti".into())), "{p:?}");
+        assert!(p.contains(&(FlagKind::Negation, "ikke".into())), "{p:?}");
+        assert!(p.contains(&(FlagKind::Date, "mars".into())), "{p:?}");
+        assert!(p.contains(&(FlagKind::Date, "klokka".into())), "{p:?}");
+        assert!(p.contains(&(FlagKind::Number, "ti.".into())), "{p:?}");
+    }
+
+    #[test]
+    fn bergensk_nynorsk_negations_and_relative_days_flag() {
+        // What NN mode writes for a Bergensk speaker: ikkje / inga, and a two-word relative day.
+        let r = raw(vec![seg(0, "Eg vil ikkje ha inga endring før måndag, eller i morgon.", 0.95, 0.0)]);
+        let p = pairs(&compute_flags(&r, &NN, &[], 0.55));
+        assert!(p.contains(&(FlagKind::Negation, "ikkje".into())), "{p:?}");
+        assert!(p.contains(&(FlagKind::Negation, "inga".into())), "{p:?}");
+        assert!(p.contains(&(FlagKind::Date, "måndag".into())), "{p:?}");
+        // The two-word phrase is one flag spanning both words (its full stop is a word character).
+        assert_eq!(p.iter().filter(|(k, s)| *k == FlagKind::Date && s == "i morgon.").count(), 1, "{p:?}");
+        // The same text judged as English has none of these.
+        let en = pairs(&compute_flags(&r, &EN, &[], 0.55));
+        assert!(!en.iter().any(|(k, _)| matches!(k, FlagKind::Negation | FlagKind::Date)), "{en:?}");
+    }
+
+    #[test]
+    fn negation_phrase_and_dotted_date_are_norwegian_only() {
+        let r = raw(vec![seg(0, "Det går bra med mindre fristen er 04.03.2026.", 0.95, 0.0)]);
+        let p = pairs(&compute_flags(&r, &NO, &[], 0.55));
+        assert!(p.contains(&(FlagKind::Negation, "med mindre".into())), "{p:?}");
+        assert!(p.contains(&(FlagKind::Date, "04.03.2026.".into())), "{p:?}");
+        // "går" alone is a verb ("det går bra") and must not flag as a date.
+        assert!(!p.iter().any(|(_, s)| s == "går"), "{p:?}");
+
+        // English keeps "3.5" a number (a version, a decimal), never a date.
+        let r = raw(vec![seg(0, "Upgrade to 3.5 next.", 0.95, 0.0)]);
+        let p = pairs(&compute_flags(&r, &EN, &[], 0.55));
+        assert!(p.contains(&(FlagKind::Number, "3.5".into())), "{p:?}");
+        assert!(!p.iter().any(|(k, _)| *k == FlagKind::Date), "{p:?}");
+    }
+
+    #[test]
+    fn nicolai_winther_over_quiet_audio_is_silence_in_norwegian() {
+        let r = raw(vec![seg(0, "Teksting av Nicolai Winther", 0.62, 0.45)]);
+        let no = compute_flags(&r, &NO, &[], 0.55);
+        let s = no.iter().find(|f| f.kind == FlagKind::Silence).expect("silence flag in `no`");
+        assert!(s.note.contains("stock hallucination phrase"), "{}", s.note);
+        // The same text judged as English is not a known phrase, and 0.45 is below the plain
+        // no-speech bar, so it is not flagged as silence there.
+        let en = compute_flags(&r, &EN, &[], 0.55);
+        assert!(!en.iter().any(|f| f.kind == FlagKind::Silence));
+    }
+
+    #[test]
+    fn phrase_offsets_slice_back_to_the_snippet() {
+        let r = raw(vec![seg(0, "Vi tar det i morgen, med mindre noe skjer.", 0.95, 0.0)]);
+        let full: Vec<char> = r.text().chars().collect();
+        for f in compute_flags(&r, &NO, &[], 0.55) {
+            if f.segment_index.is_some() && f.char_end > f.char_start && f.kind != FlagKind::Repetition {
+                let sliced: String = full[f.char_start..f.char_end].iter().collect();
+                assert_eq!(sliced, f.snippet, "{:?}", f.kind);
+            }
+        }
     }
 }
 

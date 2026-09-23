@@ -16,6 +16,8 @@ use anyhow::{Context, Result};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
+use crate::transcript::lang::Lang;
+
 /// A personal glossary term: a canonical spelling plus optional aliases (things the recognizer might
 /// hear instead). Canonicals bias the recognizer's initial prompt; canonicals + aliases drive the
 /// glossary review flag.
@@ -28,6 +30,10 @@ pub struct GlossaryTerm {
 }
 
 /// A learned recognition correction: "the recognizer wrote X, I corrected it to Y", with how often.
+///
+/// Corrections are scoped to the language they were learned in: `fire` → `five` is a real English
+/// fix, but in Norwegian `fire` means four, so the suggestion must never surface there. (The
+/// glossary stays shared across languages — names and tech terms are the same vocabulary.)
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct CorrectionEvent {
     pub recognized: String,
@@ -35,6 +41,10 @@ pub struct CorrectionEvent {
     pub count: u32,
     pub created_at: DateTime<Utc>,
     pub last_seen: DateTime<Utc>,
+    /// Language of the transcript this was learned from; rows written before languages existed
+    /// are English.
+    #[serde(default)]
+    pub language: Lang,
 }
 
 /// A suggestion surfaced on a new transcript because its text matches a previously-corrected word.
@@ -45,8 +55,16 @@ pub struct CorrectionSuggestion {
     pub count: u32,
 }
 
-fn default_markers() -> Vec<String> {
-    crate::transcript::structure::DEFAULT_MARKERS.iter().map(|m| m.to_string()).collect()
+/// Serde default for a file written before the `markers` field existed: the English defaults, which
+/// were the only defaults at the time.
+fn legacy_default_markers() -> Vec<String> {
+    Lang::En.pack().default_markers.iter().map(|m| m.to_string()).collect()
+}
+
+/// Serde default for a file written before languages existed: only the English markers were ever
+/// seeded into it.
+fn legacy_seeded() -> Vec<Lang> {
+    vec![Lang::En]
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -55,14 +73,45 @@ struct MemoryData {
     glossary: Vec<GlossaryTerm>,
     #[serde(default)]
     corrections: Vec<CorrectionEvent>,
-    /// Spoken marker phrases that split a think-aloud dictation into context vs request.
-    #[serde(default = "default_markers")]
+    /// Spoken marker phrases that split a think-aloud dictation into context vs request. One list
+    /// for all languages (a marker only matches text in its own language anyway).
+    #[serde(default = "legacy_default_markers")]
     markers: Vec<String>,
+    /// Languages whose default markers have been added to `markers` once. Seeding happens once per
+    /// language, so a marker the owner deletes stays deleted.
+    #[serde(default = "legacy_seeded")]
+    markers_seeded: Vec<Lang>,
 }
 
 impl Default for MemoryData {
     fn default() -> Self {
-        MemoryData { glossary: Vec::new(), corrections: Vec::new(), markers: default_markers() }
+        MemoryData {
+            glossary: Vec::new(),
+            corrections: Vec::new(),
+            markers: crate::transcript::lang::all_default_markers(),
+            markers_seeded: Lang::ALL.to_vec(),
+        }
+    }
+}
+
+impl MemoryData {
+    /// Add each not-yet-seeded language's default markers (skipping ones already present, compared
+    /// case-insensitively). Returns the languages that were seeded now.
+    fn seed_markers(&mut self) -> Vec<Lang> {
+        let mut seeded = Vec::new();
+        for lang in Lang::ALL {
+            if self.markers_seeded.contains(&lang) {
+                continue;
+            }
+            for m in lang.pack().default_markers {
+                if !self.markers.iter().any(|x| x.to_lowercase() == m.to_lowercase()) {
+                    self.markers.push(m.to_string());
+                }
+            }
+            self.markers_seeded.push(lang);
+            seeded.push(lang);
+        }
+        seeded
     }
 }
 
@@ -72,13 +121,28 @@ pub struct MemoryStore {
 }
 
 impl MemoryStore {
-    /// Open (or start empty) the memory at `path` (e.g. `data/memory.json`).
+    /// Open (or start empty) the memory at `path` (e.g. `data/memory-shared.json`). A file written
+    /// before a language existed gets that language's default markers added once, and is saved.
     pub fn open(path: PathBuf) -> Result<Self> {
-        let data = match std::fs::read_to_string(&path) {
-            Ok(s) => serde_json::from_str(&s).unwrap_or_default(),
-            Err(_) => MemoryData::default(),
+        let (data, from_file) = match std::fs::read_to_string(&path) {
+            Ok(s) => (serde_json::from_str(&s).unwrap_or_default(), true),
+            Err(_) => (MemoryData::default(), false),
         };
-        Ok(MemoryStore { path, data: Mutex::new(data) })
+        let store = MemoryStore { path, data: Mutex::new(data) };
+        if from_file {
+            let mut d = store.data.lock().unwrap();
+            let seeded = d.seed_markers();
+            if !seeded.is_empty() {
+                tracing::info!(
+                    path = %store.path.display(),
+                    languages = ?seeded,
+                    markers = d.markers.len(),
+                    "voice memory: added default think-aloud markers for new languages"
+                );
+                store.persist(&d)?;
+            }
+        }
+        Ok(store)
     }
 
     fn persist(&self, data: &MemoryData) -> Result<()> {
@@ -155,15 +219,18 @@ impl MemoryStore {
         c
     }
 
-    pub fn forget_correction(&self, recognized: &str) -> Result<()> {
+    /// Forget a learned correction by its recognized word — in one language, or in all of them when
+    /// `language` is `None`.
+    pub fn forget_correction(&self, recognized: &str, language: Option<Lang>) -> Result<()> {
         let mut d = self.data.lock().unwrap();
         let key = core(recognized);
-        d.corrections.retain(|c| core(&c.recognized) != key);
+        d.corrections
+            .retain(|c| core(&c.recognized) != key || language.is_some_and(|l| l != c.language));
         self.persist(&d)
     }
 
-    /// Learn from a raw → verbatim correction: record each single-word substitution.
-    pub fn learn(&self, raw_text: &str, verbatim_text: &str) -> Result<usize> {
+    /// Learn from a raw → verbatim correction in `language`: record each single-word substitution.
+    pub fn learn(&self, raw_text: &str, verbatim_text: &str, language: Lang) -> Result<usize> {
         let subs = word_substitutions(raw_text, verbatim_text);
         if subs.is_empty() {
             return Ok(0);
@@ -176,7 +243,9 @@ impl MemoryStore {
             if key.is_empty() || core(&corrected).is_empty() {
                 continue;
             }
-            match d.corrections.iter_mut().find(|c| core(&c.recognized) == key && core(&c.corrected) == core(&corrected)) {
+            match d.corrections.iter_mut().find(|c| {
+                c.language == language && core(&c.recognized) == key && core(&c.corrected) == core(&corrected)
+            }) {
                 Some(existing) => {
                     existing.count += 1;
                     existing.last_seen = now;
@@ -187,6 +256,7 @@ impl MemoryStore {
                     count: 1,
                     created_at: now,
                     last_seen: now,
+                    language,
                 }),
             }
             learned += 1;
@@ -195,8 +265,9 @@ impl MemoryStore {
         Ok(learned)
     }
 
-    /// Suggest known corrections for words that appear in `raw_text` (suggestion-only; never applied).
-    pub fn suggest(&self, raw_text: &str) -> Vec<CorrectionSuggestion> {
+    /// Suggest known corrections, learned in `language`, for words that appear in `raw_text`
+    /// (suggestion-only; never applied).
+    pub fn suggest(&self, raw_text: &str, language: Lang) -> Vec<CorrectionSuggestion> {
         let d = self.data.lock().unwrap();
         if d.corrections.is_empty() {
             return Vec::new();
@@ -205,7 +276,7 @@ impl MemoryStore {
             raw_text.split_whitespace().map(core).filter(|s| !s.is_empty()).collect();
         let mut seen = std::collections::HashSet::new();
         let mut out = Vec::new();
-        for c in &d.corrections {
+        for c in d.corrections.iter().filter(|c| c.language == language) {
             let key = core(&c.recognized);
             if present.contains(&key) && core(&c.corrected) != key && seen.insert(key.clone()) {
                 out.push(CorrectionSuggestion {
@@ -351,18 +422,84 @@ mod tests {
     fn learn_then_suggest_round_trip() {
         let dir = tempfile::tempdir().unwrap();
         let mem = MemoryStore::open(dir.path().join("memory.json")).unwrap();
-        let n = mem.learn("deploy to tokyo runtime", "deploy to Tokio runtime").unwrap();
+        let n = mem.learn("deploy to tokyo runtime", "deploy to Tokio runtime", Lang::En).unwrap();
         assert_eq!(n, 1);
         // Suggestion fires when the recognized form appears in a new transcript.
-        let s = mem.suggest("restart the tokyo server");
+        let s = mem.suggest("restart the tokyo server", Lang::En);
         assert_eq!(s.len(), 1);
         assert_eq!(s[0].recognized.to_lowercase(), "tokyo");
         assert_eq!(s[0].corrected, "Tokio");
         // No suggestion when the word isn't present.
-        assert!(mem.suggest("restart the server").is_empty());
+        assert!(mem.suggest("restart the server", Lang::En).is_empty());
         // Persisted across reopen.
         let mem2 = MemoryStore::open(dir.path().join("memory.json")).unwrap();
         assert_eq!(mem2.list_corrections().len(), 1);
+    }
+
+    #[test]
+    fn corrections_only_surface_in_the_language_they_were_learned_in() {
+        let dir = tempfile::tempdir().unwrap();
+        let mem = MemoryStore::open(dir.path().join("memory.json")).unwrap();
+        // A genuine English fix: "fire" misheard for "five".
+        mem.learn("we need fire servers", "we need five servers", Lang::En).unwrap();
+        // In Norwegian "fire" IS the number four — the English fix must not be suggested there.
+        assert!(mem.suggest("vi trenger fire servere", Lang::No).is_empty());
+        assert_eq!(mem.suggest("we need fire servers", Lang::En).len(), 1);
+        // A Bergensk mishearing learned in Nynorsk mode stays in Nynorsk.
+        mem.learn("eg vil ikkje ha nesttunn", "eg vil ikkje ha Nesttun", Lang::Nn).unwrap();
+        assert_eq!(mem.suggest("bussen til nesttunn", Lang::Nn).len(), 1);
+        assert!(mem.suggest("bussen til nesttunn", Lang::No).is_empty());
+        // Forgetting in one language leaves the other language's row alone.
+        mem.learn("tokyo", "Tokio", Lang::En).unwrap();
+        mem.learn("tokyo", "Tokio", Lang::No).unwrap();
+        mem.forget_correction("tokyo", Some(Lang::No)).unwrap();
+        assert_eq!(mem.suggest("tokyo", Lang::En).len(), 1);
+        assert!(mem.suggest("tokyo", Lang::No).is_empty());
+    }
+
+    #[test]
+    fn a_legacy_file_without_language_fields_reads_as_english() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("memory-shared.json");
+        std::fs::write(
+            &path,
+            r#"{"glossary":[],"corrections":[{"recognized":"tokyo","corrected":"Tokio","count":2,
+               "created_at":"2026-07-19T14:00:00Z","last_seen":"2026-07-19T14:00:00Z"}],
+               "markers":["so what i want you to do"]}"#,
+        )
+        .unwrap();
+        let mem = MemoryStore::open(path).unwrap();
+        let c = mem.list_corrections();
+        assert_eq!(c.len(), 1);
+        assert_eq!(c[0].language, Lang::En);
+        assert_eq!(mem.suggest("tokyo", Lang::En).len(), 1);
+    }
+
+    #[test]
+    fn norwegian_markers_are_seeded_once_into_an_existing_memory() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("memory-shared.json");
+        // Exactly the owner's file as it was on 2026-09-23: the four English defaults, no seed record.
+        std::fs::write(
+            &path,
+            r#"{"glossary":[],"corrections":[],"markers":["so what i want you to do",
+               "here's what i want","the actual point is","my request is"]}"#,
+        )
+        .unwrap();
+        let mem = MemoryStore::open(path.clone()).unwrap();
+        let markers = mem.list_markers();
+        assert!(markers.contains(&"så det jeg vil at du skal gjøre".to_string()), "{markers:?}");
+        assert!(markers.contains(&"så det eg vil at du skal gjere".to_string()), "{markers:?}");
+        assert_eq!(markers.iter().filter(|m| m.as_str() == "so what i want you to do").count(), 1);
+        // The seeding was saved…
+        let on_disk = std::fs::read_to_string(&path).unwrap();
+        assert!(on_disk.contains("markers_seeded"), "{on_disk}");
+        // …and a marker the owner deletes afterwards is NOT re-added on the next start.
+        let kept: Vec<String> = markers.into_iter().filter(|m| m != "poenget er").collect();
+        mem.set_markers(kept).unwrap();
+        drop(mem);
+        let again = MemoryStore::open(path).unwrap();
+        assert!(!again.list_markers().contains(&"poenget er".to_string()));
     }
 
     #[test]

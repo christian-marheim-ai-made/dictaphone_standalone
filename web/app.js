@@ -46,6 +46,13 @@ const state = {
   paused: false,
   levels: [],
   markers: [],
+  // Dictation language for the NEXT recording/import (each recording keeps its own).
+  language: "en",
+  languages: [
+    { code: "en", label: "English" },
+    { code: "no", label: "Norsk (bokmål)" },
+    { code: "nn", label: "Nynorsk" },
+  ],
   // Whether the user actually typed into each layer. A layer is persisted/handed off ONLY if truly
   // edited — never because a textarea was merely prefilled with a fallback (that silently created a
   // spurious editorial revision holding stale raw text).
@@ -55,6 +62,43 @@ const state = {
 // Strip surrounding punctuation (matches the server's core()) for word matching.
 function coreWord(s) {
   return (s || "").replace(/^[.,!?;:"'()]+|[.,!?;:"'()]+$/g, "").toLowerCase();
+}
+
+// ---- dictation language ------------------------------------------------------
+
+const LANG_KEY = "dictaphone.language";
+
+function langLabel(code) {
+  const l = state.languages.find((x) => x.code === code);
+  return l ? l.label : code;
+}
+
+function langBadge(code) {
+  return '<span class="badge badge-lang" title="' + esc(langLabel(code || "en")) + '">' +
+    esc((code || "en").toUpperCase()) + "</span>";
+}
+
+// Remember the choice per browser (a convenience only — the server default applies otherwise).
+function savedLanguage() {
+  try { return localStorage.getItem(LANG_KEY); } catch (_) { return null; }
+}
+
+function setLanguage(code, announce) {
+  if (!state.languages.some((l) => l.code === code)) return;
+  state.language = code;
+  try { localStorage.setItem(LANG_KEY, code); } catch (_) {}
+  document.querySelectorAll("#lang-toggle button").forEach((b) => {
+    const on = b.dataset.lang === code;
+    b.classList.toggle("active", on);
+    b.setAttribute("aria-pressed", on ? "true" : "false");
+    b.title = langLabel(b.dataset.lang);
+  });
+  if (announce) toast("Next recording: " + langLabel(code));
+}
+
+function cycleLanguage() {
+  const codes = state.languages.map((l) => l.code);
+  setLanguage(codes[(codes.indexOf(state.language) + 1) % codes.length], true);
 }
 
 // Highlight flagged words by tokenizing (not string.replace): marks EVERY occurrence, never nests
@@ -80,6 +124,9 @@ function renderSegmentHTML(text, wordFlags) {
 async function loadStatus() {
   try {
     const s = await api("/api/status");
+    if (Array.isArray(s.languages) && s.languages.length) state.languages = s.languages;
+    const saved = savedLanguage();
+    setLanguage(state.languages.some((l) => l.code === saved) ? saved : (s.default_language || "en"));
     const badge = $("engine-badge");
     badge.textContent = "engine: " + s.engine_kind + " / " + s.engine.model;
     badge.className = "badge " + (s.engine_kind === "fake" ? "badge-warn" : "badge-muted");
@@ -113,8 +160,11 @@ async function loadDevices() {
 async function startRecording() {
   const device_name = $("device-select").value || null;
   try {
-    await api("/api/record/start", { method: "POST", body: JSON.stringify({ device_name }) });
-    toast("Recording…");
+    await api("/api/record/start", {
+      method: "POST",
+      body: JSON.stringify({ device_name, language: state.language }),
+    });
+    toast("Recording (" + langLabel(state.language) + ")…");
     state.recording = true;
     state.recordStart = Date.now();
     const btn = $("record-btn");
@@ -156,7 +206,8 @@ async function importFile(file) {
   toast("Importing " + file.name + " …", 60000);
   try {
     const res = await fetch(
-      "/api/import?ext=" + encodeURIComponent(ext) + "&name=" + encodeURIComponent(file.name),
+      "/api/import?ext=" + encodeURIComponent(ext) + "&name=" + encodeURIComponent(file.name) +
+        "&language=" + encodeURIComponent(state.language),
       { method: "POST", body: file }
     );
     if (!res.ok) {
@@ -245,7 +296,8 @@ async function refreshList() {
     if (m.quality && m.quality.clipped) q.push('<span class="badge badge-danger">clipped</span>');
     li.innerHTML =
       '<div class="rec-title"><span>' + when + "</span>" +
-      '<span class="badge badge-state state-' + m.state + '">' + m.state.replace(/_/g, " ") + "</span></div>" +
+      '<span class="rec-badges">' + langBadge(m.language) +
+      '<span class="badge badge-state state-' + m.state + '">' + m.state.replace(/_/g, " ") + "</span></span></div>" +
       '<div class="rec-sub">' +
       "<span>" + fmtTime((m.quality && m.quality.duration_ms) || 0) + "</span>" +
       (flags ? '<span class="badge badge-muted">' + flags + " flags</span>" : "") +
@@ -292,6 +344,7 @@ function renderReview(d) {
 
   const badges = [];
   badges.push('<span class="badge badge-state state-' + m.state + '">' + m.state.replace(/_/g, " ") + "</span>");
+  badges.push(langBadge(m.language));
   if (m.transcribe_ms != null) badges.push('<span class="badge badge-muted">' + (m.transcribe_ms / 1000).toFixed(1) + "s</span>");
   if (m.engine) badges.push('<span class="badge badge-muted">' + esc(m.engine.model) + "</span>");
   if (m.quality && m.quality.near_silent) badges.push('<span class="badge badge-warn">near-silent</span>');
@@ -541,20 +594,20 @@ async function loadCorrections() {
     li.innerHTML =
       '<span class="mono">' + esc(c.recognized) +
       ' <span class="arrow">→</span> ' + esc(c.corrected) +
-      ' <span class="count">' + c.count + "×</span></span>";
+      ' <span class="count">' + c.count + "×</span> " + langBadge(c.language) + "</span>";
     const rm = document.createElement("button");
     rm.className = "rm";
     rm.textContent = "✕";
     rm.title = "forget";
-    rm.onclick = () => forgetCorrection(c.recognized);
+    rm.onclick = () => forgetCorrection(c.recognized, c.language);
     li.appendChild(rm);
     ul.appendChild(li);
   });
 }
 
-async function forgetCorrection(recognized) {
+async function forgetCorrection(recognized, language) {
   try {
-    await api("/api/corrections/forget", { method: "POST", body: JSON.stringify({ recognized }) });
+    await api("/api/corrections/forget", { method: "POST", body: JSON.stringify({ recognized, language }) });
     loadCorrections();
   } catch (e) { toast("Forget failed: " + e.message); }
 }
@@ -698,6 +751,7 @@ function onKey(e) {
   if (typing) return;
   if (e.key === "r" || e.key === "R") { e.preventDefault(); state.recording ? stopRecording() : startRecording(); }
   else if ((e.key === "p" || e.key === "P") && state.recording) { e.preventDefault(); togglePause(); }
+  else if (e.key === "l" || e.key === "L") { e.preventDefault(); cycleLanguage(); }
   else if (e.key === "Escape") {
     if (state.recording) cancelRecording();
     else { $("review-panel").classList.add("hidden"); state.currentId = null; state.currentDetail = null; }
@@ -711,6 +765,10 @@ function onKey(e) {
 
 function init() {
   $("record-btn").onclick = () => (state.recording ? stopRecording() : startRecording());
+  document.querySelectorAll("#lang-toggle button").forEach((b) => {
+    b.onclick = () => setLanguage(b.dataset.lang, true);
+  });
+  setLanguage(savedLanguage() || "en");
   $("pause-btn").onclick = togglePause;
   $("cancel-btn").onclick = cancelRecording;
   $("import-file").addEventListener("change", (e) => { importFile(e.target.files[0]); e.target.value = ""; });

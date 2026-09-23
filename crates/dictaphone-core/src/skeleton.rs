@@ -29,7 +29,7 @@ fn test_config(data_dir: std::path::PathBuf) -> Config {
         transcribe_timeout_secs: 60,
         low_confidence_threshold: 0.55,
         glossary: vec!["Tokio".into()],
-        language: "en".into(),
+        language: crate::transcript::lang::Lang::En,
         engine: EngineConfig::Fake,
     }
 }
@@ -159,8 +159,8 @@ fn trades_fixture_audio_analyzes_as_real_speech() {
 
 #[test]
 fn trades_fixture_transcript_splits_at_the_spoken_marker() {
-    use crate::transcript::structure::{structure_text, DEFAULT_MARKERS};
-    let markers: Vec<String> = DEFAULT_MARKERS.iter().map(|m| m.to_string()).collect();
+    use crate::transcript::structure::structure_text;
+    let markers: Vec<String> = crate::transcript::lang::all_default_markers();
 
     let s = structure_text(TRADES_TRANSCRIPT.trim(), &markers)
         .expect("the dictation contains the spoken marker");
@@ -184,7 +184,7 @@ fn trades_fixture_real_engine_end_to_end() {
     use crate::config::WhisperCliConfig;
     use crate::engine::whisper_cli::WhisperCliTranscriber;
     use crate::engine::TranscribeOpts;
-    use crate::transcript::structure::{structure_text, DEFAULT_MARKERS};
+    use crate::transcript::structure::structure_text;
 
     let (bin, model) = match (
         std::env::var_os("DICTAPHONE_WHISPER_BIN"),
@@ -210,7 +210,7 @@ fn trades_fixture_real_engine_end_to_end() {
         .filter(|p| p.exists());
     let t = WhisperCliTranscriber::new(WhisperCliConfig { binary: bin, model, vad_model: vad, threads: 8 });
     let opts = TranscribeOpts {
-        language: "en".into(),
+        language: crate::transcript::lang::Lang::En,
         glossary: vec![],
         timeout: Duration::from_secs(300),
         work_dir: dir.path().to_path_buf(),
@@ -221,7 +221,7 @@ fn trades_fixture_real_engine_end_to_end() {
     assert!(raw.segments.iter().any(|s| s.avg_prob > 0.5), "confidence populated");
 
     let hyp = raw.text();
-    let markers: Vec<String> = DEFAULT_MARKERS.iter().map(|m| m.to_string()).collect();
+    let markers: Vec<String> = crate::transcript::lang::all_default_markers();
     let s = structure_text(&hyp, &markers)
         .unwrap_or_else(|| panic!("marker must be recognized in fresh transcript: {hyp}"));
     let req = s.request.to_lowercase();
@@ -239,7 +239,7 @@ async fn learned_correction_surfaces_as_a_suggestion_with_replacement() {
     let memory =
         Arc::new(crate::memory::MemoryStore::open(config.data_dir.join("memory.json")).unwrap());
     // Teach it "workers" -> "servers"; the fake transcript contains "workers".
-    memory.learn("we need more workers", "we need more servers").unwrap();
+    memory.learn("we need more workers", "we need more servers", crate::transcript::lang::Lang::En).unwrap();
     let transcriber: Arc<dyn Transcriber> = Arc::new(FakeTranscriber);
     let jobs = JobManager::new(store.clone(), transcriber, config.clone(), memory);
 
@@ -288,4 +288,86 @@ async fn near_silent_recording_skips_recognition() {
     let m = store.get_meta(id).unwrap();
     assert!(m.quality.near_silent);
     assert!(m.flags.iter().any(|f| matches!(f.kind, FlagKind::Silence)));
+}
+
+// --- S1: the recording's language drives recognizer, prompt, flags and hallucination checks ---
+
+/// Run the fake pipeline on ~11 s of audio whose last 2.4 s are silent (so the stock hallucination
+/// the fake engine "hears" there sits over quiet audio), in `language`.
+async fn run_fake_in(language: crate::transcript::lang::Lang) -> (RecordingMeta, crate::transcript::model::RawTranscript) {
+    let dir = tempfile::tempdir().unwrap();
+    let config = test_config(dir.path().to_path_buf());
+    let store = Arc::new(TranscriptStore::open(config.recordings_dir()).unwrap());
+    let memory =
+        Arc::new(crate::memory::MemoryStore::open(config.data_dir.join("memory.json")).unwrap());
+    let jobs = JobManager::new(store.clone(), Arc::new(FakeTranscriber), config.clone(), memory);
+
+    let id = Uuid::new_v4();
+    let mut meta = RecordingMeta::new(id, "dev".into(), 16_000, 1);
+    meta.language = language;
+    meta.state = JobState::Recorded;
+    store.save_meta(&meta).unwrap();
+    let mut samples = vec![0.05f32; 16_000 * 11];
+    for s in samples.iter_mut().skip(16_000 * 86 / 10) {
+        *s = 0.0;
+    }
+    wav::write_wav_pcm16(&store.audio_path(id), &samples).unwrap();
+
+    jobs.enqueue(id);
+    assert!(wait_for(&store, id, JobState::ReadyForReview, 15_000).await, "pipeline in {language}");
+    (store.get_meta(id).unwrap(), store.read_raw(id).unwrap().unwrap())
+}
+
+#[tokio::test]
+async fn a_norwegian_recording_is_transcribed_and_flagged_in_norwegian() {
+    use crate::transcript::lang::Lang;
+    use crate::transcript::model::FlagKind;
+
+    let (m, raw) = run_fake_in(Lang::No).await;
+    assert_eq!(m.language, Lang::No);
+    let engine = m.engine.expect("engine stamped");
+    assert_eq!(engine.language, "no", "the recognizer was asked for Norwegian");
+    assert!(raw.text().contains("ikke sikker"), "{}", raw.text());
+
+    let has = |k: FlagKind, s: &str| m.flags.iter().any(|f| f.kind == k && f.snippet == s);
+    assert!(has(FlagKind::Negation, "ikke"), "{:?}", m.flags);
+    assert!(has(FlagKind::Number, "15"), "{:?}", m.flags);
+    assert!(has(FlagKind::Date, "mars."), "{:?}", m.flags);
+    let silence = m
+        .flags
+        .iter()
+        .find(|f| f.kind == FlagKind::Silence && f.snippet == "Teksting av Nicolai Winther")
+        .expect("the Norwegian stock hallucination over the silent tail is flagged");
+    assert!(silence.note.contains("stock hallucination phrase"), "{}", silence.note);
+}
+
+#[tokio::test]
+async fn a_nynorsk_recording_flags_ikkje() {
+    use crate::transcript::lang::Lang;
+    use crate::transcript::model::FlagKind;
+
+    let (m, _) = run_fake_in(Lang::Nn).await;
+    assert_eq!(m.engine.unwrap().language, "nn");
+    assert!(m.flags.iter().any(|f| f.kind == FlagKind::Negation && f.snippet == "ikkje"), "{:?}", m.flags);
+}
+
+#[test]
+fn a_recording_written_before_languages_existed_loads_as_english() {
+    use crate::transcript::lang::Lang;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("recordings");
+    let id = Uuid::new_v4();
+    std::fs::create_dir_all(root.join(id.to_string())).unwrap();
+    // A meta.json exactly as the 2026-07-19 build wrote it (no "language" field).
+    let legacy = format!(
+        r#"{{"id":"{id}","created_at":"2026-07-19T13:30:24.234112Z","device_name":"Microphone (Realtek(R) Audio)",
+            "source_sample_rate":48000,"source_channels":2,"state":"ready_for_review",
+            "quality":{{"duration_ms":6840,"rms":0.0086,"peak":0.092,"clipping_ratio":0.0,"speech_ratio":0.08,
+                       "near_silent":false,"clipped":false}},
+            "engine":null,"flags":[],"has_verbatim":false,"has_editorial":false,"approval":null,
+            "failure_reason":null,"transcribe_ms":null}}"#
+    );
+    std::fs::write(root.join(id.to_string()).join("meta.json"), legacy).unwrap();
+    let store = TranscriptStore::open(root).unwrap();
+    assert_eq!(store.get_meta(id).expect("legacy record loads").language, Lang::En);
 }
