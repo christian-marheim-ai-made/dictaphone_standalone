@@ -9,6 +9,8 @@
 //! * `load_ms=N`   — sleep before binding the port (the real server loads its model first)
 //! * `die_after=N` — exit after answering N inference requests (a crash)
 //! * `detect=en`   — the language it reports having heard (`en`, `no`, …)
+//! * `infer_ms=N`  — take N ms to answer each inference (a long transcription)
+//! * `exit_at_start=1` — count the start, then exit at once (a server that cannot start)
 //!
 //! Every start appends a line to `<model>.starts`, so a test can count how many servers ran, and
 //! every inference appends one to `<model>.requests` — `transcribe language=no table=false` or
@@ -71,17 +73,22 @@ fn main() {
 
     let mut starts = std::fs::OpenOptions::new().create(true).append(true).open(format!("{model}.starts")).unwrap();
     writeln!(starts, "start pid {}", std::process::id()).unwrap();
+    if num("exit_at_start").is_some_and(|n| n > 0) {
+        eprintln!("fake whisper-server: failing at start on purpose");
+        std::process::exit(5);
+    }
     eprintln!("fake whisper-server: loading {model}");
     std::thread::sleep(Duration::from_millis(num("load_ms").unwrap_or(0)));
 
     let listener = TcpListener::bind(("127.0.0.1", port)).expect("bind");
     eprintln!("fake whisper-server: listening on {port}");
     let detect = settings.get("detect").cloned().unwrap_or_else(|| "en".into());
+    let infer_ms = num("infer_ms").unwrap_or(0);
     let die_after = num("die_after");
     let mut served = 0u64;
     for stream in listener.incoming() {
         let Ok(stream) = stream else { continue };
-        if handle(stream, &detect, &model) {
+        if handle(stream, &detect, &model, infer_ms) {
             served += 1;
             if die_after.is_some_and(|n| served >= n) {
                 eprintln!("fake whisper-server: dying after {served} request(s)");
@@ -92,7 +99,7 @@ fn main() {
 }
 
 /// Serve one request; returns true when it was an inference.
-fn handle(mut stream: TcpStream, detect: &str, model: &str) -> bool {
+fn handle(mut stream: TcpStream, detect: &str, model: &str, infer_ms: u64) -> bool {
     let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
     let mut buf = Vec::new();
     let mut chunk = [0u8; 8192];
@@ -130,6 +137,7 @@ fn handle(mut stream: TcpStream, detect: &str, model: &str) -> bool {
         if let Ok(mut log) = std::fs::OpenOptions::new().create(true).append(true).open(format!("{model}.requests")) {
             let _ = writeln!(log, "{line}");
         }
+        std::thread::sleep(Duration::from_millis(infer_ms));
         ("200 OK", verbose_json(&language, detect, table, detect_only), true)
     } else {
         ("404 Not Found", r#"{"error":"not found"}"#.to_string(), false)

@@ -28,6 +28,9 @@ pub struct FakeTranscriber {
     /// What this fake was asked, in order — `transcribe no table=false`, `identify` — so a test can
     /// see which model was asked for what (shared by clones).
     pub calls: Arc<Mutex<Vec<String>>>,
+    /// When set, the fake can judge a language but every attempt fails with this reason (a judge
+    /// that is not loaded and cannot be).
+    pub identify_error: Option<String>,
 }
 
 impl Default for FakeTranscriber {
@@ -38,7 +41,12 @@ impl Default for FakeTranscriber {
 
 impl FakeTranscriber {
     pub fn named(label: &str) -> Self {
-        FakeTranscriber { label: label.to_string(), hears: None, calls: Arc::default() }
+        FakeTranscriber { label: label.to_string(), hears: None, calls: Arc::default(), identify_error: None }
+    }
+
+    /// A fake judge whose language checks all fail with `why`.
+    pub fn refusing_to_identify(label: &str, why: &str) -> Self {
+        FakeTranscriber { identify_error: Some(why.to_string()), ..FakeTranscriber::named(label) }
     }
 
     /// A fake that reports hearing `code` (e.g. "en") whatever it was asked to write.
@@ -130,7 +138,14 @@ impl Transcriber for FakeTranscriber {
 
     fn identify_language(&self, _wav_path: &Path, _opts: &TranscribeOpts) -> anyhow::Result<LanguageProbe> {
         self.note("identify".into());
+        if let Some(why) = &self.identify_error {
+            anyhow::bail!("{why}");
+        }
         self.probe().ok_or_else(|| anyhow::anyhow!("fake {} has no scripted language opinion", self.label))
+    }
+
+    fn can_identify_language(&self) -> bool {
+        self.hears.is_some() || self.identify_error.is_some()
     }
 }
 

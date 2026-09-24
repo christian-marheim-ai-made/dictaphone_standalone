@@ -146,16 +146,21 @@ fn an_idle_resident_stops_and_comes_back_on_next_use() {
     assert_eq!(starts(&rig), 2);
 }
 
+/// A server that dies is shown as stopped, with why — the Engines panel must not keep calling a
+/// dead pid "ready" (review 2026-09-24) — and the next request starts a new one.
 #[test]
-fn a_crashed_server_is_restarted_on_the_next_request() {
+fn a_crashed_server_shows_as_stopped_and_is_restarted_on_the_next_request() {
     let rig = rig("die_after=1\n");
     let r = resident(&rig, Path::new(FAKE), None, no_gpu());
     r.transcribe(&rig.wav, &opts(&rig, Lang::En)).unwrap();
-    // The fake exits right after answering; give it a moment to be gone.
-    let pid = r.status().pid.unwrap();
-    wait_until(|| !is_running(pid), Duration::from_secs(5));
+    // The fake exits right after answering.
+    wait_until(|| r.status().phase == Phase::Stopped, Duration::from_secs(5));
+    let s = r.status();
+    assert_eq!((s.phase, s.pid), (Phase::Stopped, None), "a dead server is not reported as ready");
+    assert!(s.reason.as_deref().unwrap_or("").starts_with("exited on its own"), "{:?}", s.reason);
     let again = r.transcribe(&rig.wav, &opts(&rig, Lang::En)).unwrap();
     assert_eq!(again.text(), "This is a test from the fake server.");
+    assert_eq!(r.status().phase, Phase::Ready);
     assert_eq!(starts(&rig), 2, "restarted once");
 }
 
@@ -204,10 +209,22 @@ fn a_server_that_cannot_start_hands_the_job_to_the_per_run_cli() {
     let s = r.status();
     assert_eq!(s.phase, Phase::Failed);
     assert!(s.reason.as_deref().unwrap_or("").contains("could not launch"), "{:?}", s.reason);
-    // Within a minute it does not retry the broken start on every request.
-    let t = Instant::now();
-    r.transcribe(&rig.wav, &opts(&rig, Lang::En)).unwrap();
-    assert!(t.elapsed() < Duration::from_secs(1));
+}
+
+/// Within a minute a broken start is not retried on every request — each queued job would
+/// otherwise sit through another failed load before falling back. Counted, not timed: a server
+/// that counts its start and dies (the review showed the old timing assertion could not fail).
+#[test]
+fn a_failed_start_is_not_retried_within_a_minute() {
+    let rig = rig("exit_at_start=1\n");
+    let r = resident(&rig, Path::new(FAKE), None, no_gpu());
+    let first = r.transcribe(&rig.wav, &opts(&rig, Lang::En)).unwrap();
+    assert_eq!(first.engine.model, "per-run-cli");
+    assert_eq!(r.status().phase, Phase::Failed);
+    assert_eq!(starts(&rig), 1);
+    let second = r.transcribe(&rig.wav, &opts(&rig, Lang::En)).unwrap();
+    assert_eq!(second.engine.model, "per-run-cli");
+    assert_eq!(starts(&rig), 1, "the failed start was tried again within the minute");
 }
 
 #[test]
@@ -375,4 +392,118 @@ fn identify_language_is_detect_only_and_never_loads_a_model() {
     off.warm_up().unwrap();
     assert!(off.identify_language(&rig.wav, &opts(&rig, Lang::No)).unwrap_err().to_string().contains("off"));
     assert_eq!(requests(&rig), vec!["detect table=true"], "the switched-off resident sent nothing");
+}
+
+/// The idle reaper never stops a server that is answering: a long transcription (CPU engine, a
+/// long import) is work, not idleness (review 2026-09-24: it was killed mid-request).
+#[test]
+fn the_idle_reaper_never_stops_a_server_that_is_answering() {
+    let rig = rig("infer_ms=1500\n");
+    let r = Arc::new(resident(&rig, Path::new(FAKE), Some(Duration::from_millis(200)), no_gpu()));
+    r.warm_up().unwrap();
+    let worker = {
+        let (r, wav, o) = (r.clone(), rig.wav.clone(), opts(&rig, Lang::En));
+        std::thread::spawn(move || r.transcribe(&wav, &o).map(|t| t.text()))
+    };
+    std::thread::sleep(Duration::from_millis(700)); // the request is in flight, well past the limit
+    assert!(!r.stop_if_idle(), "the reaper stopped a server in the middle of a request");
+    assert_eq!(r.status().phase, Phase::Ready);
+    assert_eq!(worker.join().unwrap().unwrap(), "This is a test from the fake server.");
+    std::thread::sleep(Duration::from_millis(300)); // now it really is idle
+    assert!(r.stop_if_idle());
+    assert_eq!(r.status().phase, Phase::Stopped);
+}
+
+/// Two starts at the same moment cannot both pass the GPU guard on the same free memory: the
+/// first claims its estimate before it spawns, and the second sees the claim.
+#[test]
+fn starts_at_the_same_time_cannot_both_pass_the_gpu_guard() {
+    use dictaphone_core::engine::resident::GpuBudget;
+    let a_rig = rig("load_ms=1500\n");
+    let b_rig = rig("load_ms=1500\n");
+    // 3000 MB free; each needs ≈700 MB plus the 2048 MB reserve — one fits, two do not.
+    let budget = GpuBudget::new(Arc::new(FixedVram(Some(3000))));
+    let make = |rig: &Rig| {
+        let server = gpu_looking_server(rig);
+        Arc::new(WhisperServerTranscriber::with_budget(
+            settings(rig, &server, None),
+            budget.clone(),
+            Arc::new(FakeTranscriber::named("per-run-cli")),
+        ))
+    };
+    let (a, b) = (make(&a_rig), make(&b_rig));
+    let ta = { let a = a.clone(); std::thread::spawn(move || a.warm_up()) };
+    let tb = { let b = b.clone(); std::thread::spawn(move || b.warm_up()) };
+    let outcomes = [ta.join().unwrap(), tb.join().unwrap()];
+    let phases = [a.status().phase, b.status().phase];
+    assert_eq!(phases.iter().filter(|p| **p == Phase::Ready).count(), 1, "{phases:?} {outcomes:?}");
+    assert_eq!(phases.iter().filter(|p| **p == Phase::Refused).count(), 1, "{phases:?}");
+    let refused = if phases[0] == Phase::Refused { a.status() } else { b.status() };
+    assert!(
+        refused.reason.as_deref().unwrap_or("").contains("claimed by a model still loading"),
+        "{:?}",
+        refused.reason
+    );
+}
+
+/// Unloading a model while it loads cancels the load: the process is killed, the model does not
+/// become resident afterwards, and a request that was waiting on that load fails with the reason
+/// instead of starting it again behind the owner's back (review 2026-09-24).
+#[test]
+fn unloading_a_model_while_it_loads_cancels_the_load() {
+    let rig = rig("load_ms=4000\n");
+    let r = Arc::new(resident(&rig, Path::new(FAKE), None, no_gpu()));
+    let loader = { let r = r.clone(); std::thread::spawn(move || r.warm_up()) };
+    wait_until(|| r.status().pid.is_some(), Duration::from_secs(5));
+    let s = r.status();
+    assert_eq!(s.phase, Phase::Starting);
+    let pid = s.pid.expect("a load in progress shows its pid");
+    let waiter = {
+        let (r, wav, o) = (r.clone(), rig.wav.clone(), opts(&rig, Lang::En));
+        std::thread::spawn(move || r.transcribe(&wav, &o).map(|t| t.text()))
+    };
+    std::thread::sleep(Duration::from_millis(300)); // the request is waiting on the load
+
+    assert!(r.unload("unloaded from the page"), "there was a load to cancel");
+    let loaded = loader.join().unwrap();
+    assert!(loaded.unwrap_err().to_string().contains("unloaded while loading"));
+    let waited = waiter.join().unwrap();
+    assert!(waited.unwrap_err().to_string().contains("unloaded while loading"));
+    let s = r.status();
+    assert_eq!(s.phase, Phase::Stopped);
+    assert!(s.reason.as_deref().unwrap_or("").contains("unloaded while loading"), "{:?}", s.reason);
+    wait_until(|| !is_running(pid), Duration::from_secs(5));
+    assert!(!is_running(pid), "the loading server was killed");
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(starts(&rig), 1, "nothing started the model again");
+}
+
+/// The Engines panel reads the resident's status by its JSON names and values (web/app.js):
+/// pinned here, because the HTTP contract test runs on fakes whose `resident` is null.
+#[test]
+fn the_status_json_is_what_the_engines_panel_reads() {
+    let rig = rig("load_ms=1200\n");
+    let r = Arc::new(resident(&rig, Path::new(FAKE), None, no_gpu()));
+    let loader = { let r = r.clone(); std::thread::spawn(move || r.warm_up()) };
+    wait_until(|| r.status().pid.is_some(), Duration::from_secs(5));
+    let starting = serde_json::to_value(r.status()).unwrap();
+    assert_eq!(starting["phase"], "starting");
+    assert!(starting["pid"].is_u64() && starting["port"].is_u64(), "{starting}");
+    loader.join().unwrap().unwrap();
+
+    let v = serde_json::to_value(r.status()).unwrap();
+    assert_eq!(v["phase"], "ready");
+    assert_eq!(v["device"], "cpu");
+    assert_eq!(v["model_id"], "fake");
+    for key in ["pid", "port", "load_ms", "requests", "idle_secs"] {
+        assert!(v[key].is_u64(), "{key}: {v}");
+    }
+    for key in ["vram_estimate_mb", "vram_used_mb", "reason"] {
+        assert!(v[key].is_null(), "{key}: {v}");
+    }
+    assert!(v["log"].is_string() && v["ready_since"].is_string(), "{v}");
+
+    r.unload("unloaded from the page");
+    let v = serde_json::to_value(r.status()).unwrap();
+    assert_eq!((v["phase"].as_str(), v["reason"].as_str()), (Some("stopped"), Some("unloaded from the page")));
 }

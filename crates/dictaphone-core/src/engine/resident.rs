@@ -35,6 +35,7 @@ use std::time::{Duration, Instant};
 use anyhow::{anyhow, bail, Context};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
+use wait_timeout::ChildExt;
 
 use super::params::DecodeParams;
 use super::whisper_cli::{probe_version, sidecar_sha256};
@@ -86,17 +87,91 @@ pub trait VramProbe: Send + Sync {
     fn free_mb(&self) -> Option<u64>;
 }
 
-/// `nvidia-smi --query-gpu=memory.free` on the first GPU.
+/// `nvidia-smi --query-gpu=memory.free` on the first GPU. A probe that does not answer within
+/// 10 s (a driver reset) counts as an unknown card — never as free, and never as a hang of the job
+/// worker waiting on it.
 pub struct NvidiaSmi;
 
 impl VramProbe for NvidiaSmi {
     fn free_mb(&self) -> Option<u64> {
-        let out = Command::new("nvidia-smi")
+        let mut child = Command::new("nvidia-smi")
             .args(["--query-gpu=memory.free", "--format=csv,noheader,nounits"])
             .stdin(Stdio::null())
-            .output()
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
             .ok()?;
-        String::from_utf8_lossy(&out.stdout).lines().next()?.trim().parse().ok()
+        if child.wait_timeout(Duration::from_secs(10)).ok()?.is_none() {
+            let _ = child.kill();
+            let _ = child.wait();
+            tracing::warn!("nvidia-smi did not answer within 10 s; the card counts as unknown (no room)");
+            return None;
+        }
+        let mut out = String::new();
+        child.stdout.take()?.read_to_string(&mut out).ok()?;
+        out.lines().next()?.trim().parse().ok()
+    }
+}
+
+/// The GPU memory the residents of one registry have claimed but not allocated yet. A start
+/// reserves its estimate before it spawns and releases it once the model is loaded (the card's free
+/// memory shows it from then on) or the start ended — so two starts at the same moment cannot both
+/// pass the guard with the same free memory.
+pub struct GpuBudget {
+    probe: Arc<dyn VramProbe>,
+    reserved_mb: Mutex<u64>,
+}
+
+impl GpuBudget {
+    pub fn new(probe: Arc<dyn VramProbe>) -> Arc<GpuBudget> {
+        Arc::new(GpuBudget { probe, reserved_mb: Mutex::new(0) })
+    }
+
+    pub fn free_mb(&self) -> Option<u64> {
+        self.probe.free_mb()
+    }
+
+    /// Claim `estimate` MB, keeping `reserve_mb` free for everything else. The error is the
+    /// sentence the recording shows.
+    fn reserve(self: &Arc<Self>, estimate: u64, reserve_mb: u64) -> Result<Reservation, String> {
+        let mut reserved = self.reserved_mb.lock().unwrap();
+        let Some(free) = self.probe.free_mb() else {
+            return Err("could not read free VRAM (nvidia-smi); not starting a resident on an unknown card".to_string());
+        };
+        if free.saturating_sub(*reserved) < estimate + reserve_mb {
+            return Err(if *reserved == 0 {
+                format!("no room on the GPU: {free} MB free, needs ≈{estimate} MB plus the {reserve_mb} MB reserve")
+            } else {
+                format!(
+                    "no room on the GPU: {free} MB free, of which {} MB is claimed by a model still loading; needs ≈{estimate} MB plus the {reserve_mb} MB reserve",
+                    *reserved
+                )
+            });
+        }
+        *reserved += estimate;
+        Ok(Reservation { budget: self.clone(), mb: estimate, free_before: free })
+    }
+}
+
+/// One start's claim on the [`GpuBudget`]; released when dropped.
+struct Reservation {
+    budget: Arc<GpuBudget>,
+    mb: u64,
+    free_before: u64,
+}
+
+impl Reservation {
+    /// No other model claimed memory in the meantime — only then is "free before minus free after"
+    /// this model's own footprint.
+    fn alone(&self) -> bool {
+        *self.budget.reserved_mb.lock().unwrap() == self.mb
+    }
+}
+
+impl Drop for Reservation {
+    fn drop(&mut self) {
+        let mut reserved = self.budget.reserved_mb.lock().unwrap();
+        *reserved = reserved.saturating_sub(self.mb);
     }
 }
 
@@ -154,16 +229,27 @@ pub struct ResidentStatus {
 
 struct State {
     phase: Phase,
+    /// The server process — stored as soon as it is spawned, so a load in progress has a pid and
+    /// can be cancelled (unload, shutdown).
     child: Option<Child>,
     port: Option<u16>,
     ready_since: Option<DateTime<Utc>>,
     last_used: Option<Instant>,
     load_ms: Option<u64>,
     requests: u64,
+    /// Requests being answered right now: the idle reaper never stops a server that is working.
+    in_flight: u32,
     vram_used_mb: Option<u64>,
     reason: Option<String>,
     /// When the last start failed — a failed start is not retried more than once a minute.
     failed_at: Option<Instant>,
+    /// Numbers each start, so a request that waited on a load can tell it was cancelled.
+    load_id: u64,
+    /// Set by an unload while loading; the loading thread gives up when it sees it.
+    cancel: Option<String>,
+    /// The last load that was cancelled, and why — waiters on that load fail with the reason
+    /// instead of starting the model again behind the owner's back.
+    cancelled: Option<(u64, String)>,
 }
 
 /// Why a transcription could not reach a resident.
@@ -172,12 +258,30 @@ enum Unavailable {
     NoRoom(String),
     /// Any other start failure: the per-run CLI takes the job.
     Failed(String),
+    /// The model was unloaded while it was loading: fail with that reason — neither restart it nor
+    /// hand the job to the per-run CLI, which would load the same model.
+    Unloaded(String),
+}
+
+/// A request's claim on a ready server. While any lease is held the idle reaper leaves the server
+/// alone; dropping it marks the server as used just now.
+struct Lease<'a> {
+    owner: &'a WhisperServerTranscriber,
+    port: u16,
+}
+
+impl Drop for Lease<'_> {
+    fn drop(&mut self) {
+        let mut st = self.owner.state.lock().unwrap();
+        st.in_flight = st.in_flight.saturating_sub(1);
+        st.last_used = Some(Instant::now());
+    }
 }
 
 pub struct WhisperServerTranscriber {
     s: ResidentSettings,
     gpu: bool,
-    probe: Arc<dyn VramProbe>,
+    budget: Arc<GpuBudget>,
     /// The per-run CLI for the same model, used when the server cannot be started.
     fallback: Arc<dyn Transcriber>,
     state: Mutex<State>,
@@ -189,12 +293,19 @@ pub struct WhisperServerTranscriber {
 const RETRY_FAILED_AFTER: Duration = Duration::from_secs(60);
 
 impl WhisperServerTranscriber {
+    /// A resident with its own GPU budget (tests, a single model).
     pub fn new(s: ResidentSettings, probe: Arc<dyn VramProbe>, fallback: Arc<dyn Transcriber>) -> Self {
+        Self::with_budget(s, GpuBudget::new(probe), fallback)
+    }
+
+    /// A resident that shares `budget` with the other residents of its registry, so starts running
+    /// at the same time cannot all pass the GPU guard on the same free memory.
+    pub fn with_budget(s: ResidentSettings, budget: Arc<GpuBudget>, fallback: Arc<dyn Transcriber>) -> Self {
         let config = ureq::Agent::config_builder().http_status_as_error(false).build();
         WhisperServerTranscriber {
             gpu: s.uses_gpu(),
             s,
-            probe,
+            budget,
             fallback,
             state: Mutex::new(State {
                 phase: Phase::Stopped,
@@ -204,9 +315,13 @@ impl WhisperServerTranscriber {
                 last_used: None,
                 load_ms: None,
                 requests: 0,
+                in_flight: 0,
                 vram_used_mb: None,
                 reason: None,
                 failed_at: None,
+                load_id: 0,
+                cancel: None,
+                cancelled: None,
             }),
             changed: Condvar::new(),
             agent: ureq::Agent::new_with_config(config),
@@ -259,9 +374,20 @@ impl WhisperServerTranscriber {
         }
     }
 
-    /// A snapshot of the resident for the page / API / tests.
+    /// A snapshot of the resident for the page / API / tests. A server that died since its last
+    /// request is reported as stopped, with the reason — never as ready.
     pub fn status(&self) -> ResidentStatus {
-        let st = self.state.lock().unwrap();
+        let mut st = self.state.lock().unwrap();
+        if st.phase == Phase::Ready {
+            if let Some(status) = st.child.as_mut().and_then(|c| c.try_wait().ok().flatten()) {
+                let why = format!("exited on its own ({status}); log tail: {}", log_tail(&self.s.log_path, 600));
+                tracing::warn!(model = %self.s.model_id, "resident: DIED — {why}");
+                st.phase = Phase::Stopped;
+                st.child = None;
+                st.port = None;
+                st.reason = Some(why);
+            }
+        }
         ResidentStatus {
             model_id: self.s.model_id.clone(),
             phase: st.phase,
@@ -279,9 +405,9 @@ impl WhisperServerTranscriber {
         }
     }
 
-    /// Wait until the server answers, starting it if needed. Requests arriving while it loads wait
-    /// for that load rather than starting a second copy.
-    fn ensure_ready(&self) -> Result<u16, Unavailable> {
+    /// Wait until the server answers, starting it if needed, and claim it for one request.
+    /// Requests arriving while it loads wait for that load rather than starting a second copy.
+    fn ensure_ready(&self) -> Result<Lease<'_>, Unavailable> {
         let mut st = self.state.lock().unwrap();
         loop {
             match st.phase {
@@ -296,11 +422,21 @@ impl WhisperServerTranscriber {
                         st.reason = Some(why);
                         continue;
                     }
+                    st.in_flight += 1;
                     st.last_used = Some(Instant::now());
-                    return Ok(st.port.expect("a ready resident has a port"));
+                    let port = st.port.expect("a ready resident has a port");
+                    return Ok(Lease { owner: self, port });
                 }
                 Phase::Starting => {
+                    let waiting_on = st.load_id;
                     st = self.changed.wait_timeout(st, Duration::from_millis(500)).unwrap().0;
+                    if st.phase != Phase::Starting {
+                        if let Some((cancelled, why)) = &st.cancelled {
+                            if *cancelled == waiting_on {
+                                return Err(Unavailable::Unloaded(why.clone()));
+                            }
+                        }
+                    }
                 }
                 Phase::Failed if st.failed_at.map(|t| t.elapsed() < RETRY_FAILED_AFTER).unwrap_or(false) => {
                     return Err(Unavailable::Failed(st.reason.clone().unwrap_or_default()));
@@ -308,22 +444,35 @@ impl WhisperServerTranscriber {
                 Phase::Stopped | Phase::Refused | Phase::Failed => {
                     st.phase = Phase::Starting;
                     st.reason = None;
+                    st.cancel = None;
+                    st.load_id += 1;
+                    let ticket = st.load_id;
                     drop(st); // loading can take minutes; never hold the lock across it
                     let result = self.start();
                     st = self.state.lock().unwrap();
+                    // An unload that arrived after the model answered /health still wins.
+                    let result = match (result, st.cancel.take()) {
+                        (Ok(_), Some(why)) => {
+                            if let Some(mut child) = st.child.take() {
+                                let _ = child.kill();
+                                let _ = child.wait();
+                            }
+                            st.port = None;
+                            Err(Unavailable::Unloaded(format!("{} was unloaded while loading ({why})", self.s.model_id)))
+                        }
+                        (result, _) => result,
+                    };
                     let out = match result {
                         Ok(started) => {
-                            let port = started.port;
                             st.phase = Phase::Ready;
-                            st.child = Some(started.child);
-                            st.port = Some(port);
                             st.ready_since = Some(Utc::now());
-                            st.last_used = Some(Instant::now());
                             st.load_ms = Some(started.load_ms);
                             st.requests = 0;
                             st.vram_used_mb = started.vram_used_mb;
                             st.failed_at = None;
-                            Ok(port)
+                            st.in_flight += 1;
+                            st.last_used = Some(Instant::now());
+                            Ok(Lease { owner: self, port: started.port })
                         }
                         Err(Unavailable::NoRoom(why)) => {
                             st.phase = Phase::Refused;
@@ -336,6 +485,13 @@ impl WhisperServerTranscriber {
                             st.failed_at = Some(Instant::now());
                             Err(Unavailable::Failed(why))
                         }
+                        Err(Unavailable::Unloaded(why)) => {
+                            tracing::info!(model = %self.s.model_id, "resident: CANCELLED — {why}");
+                            st.phase = Phase::Stopped;
+                            st.reason = Some(why.clone());
+                            st.cancelled = Some((ticket, why.clone()));
+                            Err(Unavailable::Unloaded(why))
+                        }
                     };
                     self.changed.notify_all();
                     return out;
@@ -347,22 +503,14 @@ impl WhisperServerTranscriber {
     fn start(&self) -> Result<Started, Unavailable> {
         let s = &self.s;
         let estimate = s.vram_estimate_mb();
-        let free_before = if self.gpu {
-            match self.probe.free_mb() {
-                None => {
-                    let why = "could not read free VRAM (nvidia-smi); not starting a resident on an unknown card".to_string();
+        // On the GPU the estimate is claimed before anything is spawned (see GpuBudget).
+        let reservation = if self.gpu {
+            match self.budget.reserve(estimate, s.vram_reserve_mb) {
+                Ok(r) => Some(r),
+                Err(why) => {
                     tracing::warn!(model = %s.model_id, "resident: NOT STARTED — {why}");
                     return Err(Unavailable::NoRoom(why));
                 }
-                Some(free) if free < estimate + s.vram_reserve_mb => {
-                    let why = format!(
-                        "no room on the GPU: {free} MB free, needs ≈{estimate} MB plus the {} MB reserve",
-                        s.vram_reserve_mb
-                    );
-                    tracing::warn!(model = %s.model_id, "resident: NOT STARTED — {why}");
-                    return Err(Unavailable::NoRoom(why));
-                }
-                Some(free) => Some(free),
             }
         } else {
             None
@@ -387,7 +535,7 @@ impl WhisperServerTranscriber {
         }
         cmd.stdin(Stdio::null()).stdout(Stdio::from(log)).stderr(Stdio::from(log_err));
         let started_at = Instant::now();
-        let mut child = cmd
+        let child = cmd
             .spawn()
             .map_err(|e| fail(format!("could not launch {}: {e}", s.server_binary.display())))?;
         let bound = super::jobobject::bind_to_app_lifetime(&child);
@@ -396,45 +544,81 @@ impl WhisperServerTranscriber {
             pid = child.id(),
             port,
             device = self.device(),
-            vram_free_mb = ?free_before,
+            vram_free_mb = ?reservation.as_ref().map(|r| r.free_before),
             vram_estimate_mb = self.gpu.then_some(estimate),
             dies_with_app = bound,
             "resident: STARTING {}",
             s.model.display()
         );
+        {
+            // From here on the load has a pid in the status, and an unload can cancel it.
+            let mut st = self.state.lock().unwrap();
+            st.child = Some(child);
+            st.port = Some(port);
+        }
 
         loop {
-            if let Ok(Some(status)) = child.try_wait() {
-                return Err(fail(format!(
-                    "exited while loading ({status}); log tail: {}",
-                    log_tail(&s.log_path, 600)
-                )));
+            {
+                let mut st = self.state.lock().unwrap();
+                if let Some(why) = st.cancel.take() {
+                    if let Some(mut child) = st.child.take() {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                    }
+                    st.port = None;
+                    return Err(Unavailable::Unloaded(format!("{} was unloaded while loading ({why})", s.model_id)));
+                }
+                match st.child.as_mut().map(|c| c.try_wait()) {
+                    None => {
+                        st.port = None;
+                        return Err(Unavailable::Unloaded(format!("{} was unloaded while loading", s.model_id)));
+                    }
+                    Some(Ok(Some(status))) => {
+                        st.child = None;
+                        st.port = None;
+                        return Err(fail(format!(
+                            "exited while loading ({status}); log tail: {}",
+                            log_tail(&s.log_path, 600)
+                        )));
+                    }
+                    _ => {}
+                }
             }
             if self.health(port) {
                 break;
             }
             if started_at.elapsed() > s.load_timeout {
-                let _ = child.kill();
-                let _ = child.wait();
+                let mut st = self.state.lock().unwrap();
+                if let Some(mut child) = st.child.take() {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                }
+                st.port = None;
                 return Err(fail(format!("did not become ready within {} s", s.load_timeout.as_secs())));
             }
             std::thread::sleep(Duration::from_millis(250));
         }
         let load_ms = started_at.elapsed().as_millis() as u64;
-        let vram_used_mb = match (free_before, self.gpu.then(|| self.probe.free_mb()).flatten()) {
-            (Some(before), Some(after)) => Some(before.saturating_sub(after)),
+        // "Free before minus free after" is this model's footprint only if no other model loaded in
+        // the meantime; otherwise it would be credited with both, so it is not reported.
+        let overlapped = reservation.as_ref().is_some_and(|r| !r.alone());
+        let vram_used_mb = match &reservation {
+            Some(r) if !overlapped => self.budget.free_mb().map(|after| r.free_before.saturating_sub(after)),
             _ => None,
         };
+        drop(reservation);
+        let pid = self.state.lock().unwrap().child.as_ref().map(|c| c.id());
         tracing::info!(
             model = %s.model_id,
-            pid = child.id(),
+            pid = ?pid,
             port,
             load_ms,
             vram_used_mb = ?vram_used_mb,
             vram_estimate_mb = self.gpu.then_some(estimate),
+            vram_not_measured = ?overlapped.then_some("another model was loading at the same time"),
             "resident: READY"
         );
-        Ok(Started { child, port, load_ms, vram_used_mb })
+        Ok(Started { port, load_ms, vram_used_mb })
     }
 
     fn health(&self, port: u16) -> bool {
@@ -448,9 +632,26 @@ impl WhisperServerTranscriber {
             .unwrap_or(false)
     }
 
-    /// Stop the server (unload / idle / shutdown). Returns whether one was running.
+    /// Stop the server (unload / idle / shutdown) — or, while it is still loading, cancel the load:
+    /// the loading thread sees the cancel, cleans up and reports it. Returns whether there was
+    /// anything to stop.
     pub fn stop(&self, why: &str) -> bool {
         let mut st = self.state.lock().unwrap();
+        if st.phase == Phase::Starting {
+            st.cancel = Some(why.to_string());
+            if let Some(mut child) = st.child.take() {
+                let pid = child.id();
+                let _ = child.kill();
+                let _ = child.wait();
+                tracing::info!(model = %self.s.model_id, pid, "resident: CANCELLING the load — {why}");
+            }
+            self.changed.notify_all();
+            return true;
+        }
+        self.stop_locked(&mut st, why)
+    }
+
+    fn stop_locked(&self, st: &mut State, why: &str) -> bool {
         let Some(mut child) = st.child.take() else {
             return false;
         };
@@ -460,23 +661,31 @@ impl WhisperServerTranscriber {
         st.phase = Phase::Stopped;
         st.port = None;
         st.reason = Some(why.to_string());
-        tracing::info!(model = %self.s.model_id, pid, requests = st.requests, "resident: STOPPED — {why}");
+        tracing::info!(
+            model = %self.s.model_id,
+            pid,
+            requests = st.requests,
+            in_flight = st.in_flight,
+            "resident: STOPPED — {why}"
+        );
         self.changed.notify_all();
         true
     }
 
-    /// Stop the server if it has been idle longer than the configured timeout.
+    /// Stop the server if nobody has used it for longer than the idle timeout — never while a
+    /// request is being answered: a long CPU transcription is work, not idleness. Decided and done
+    /// under one lock, so a request cannot be handed this server in between.
     pub fn stop_if_idle(&self) -> bool {
         let Some(limit) = self.s.idle else { return false };
-        let idle = {
-            let st = self.state.lock().unwrap();
-            if st.phase != Phase::Ready {
-                return false;
+        let mut st = self.state.lock().unwrap();
+        if st.phase != Phase::Ready || st.in_flight > 0 {
+            return false;
+        }
+        match st.last_used.map(|t| t.elapsed()) {
+            Some(d) if d >= limit => {
+                let why = format!("idle for {} min", d.as_secs() / 60);
+                self.stop_locked(&mut st, &why)
             }
-            st.last_used.map(|t| t.elapsed())
-        };
-        match idle {
-            Some(d) if d >= limit => self.stop(&format!("idle for {} min", d.as_secs() / 60)),
             _ => false,
         }
     }
@@ -488,13 +697,17 @@ impl WhisperServerTranscriber {
         self.post_fields(port, wav_path, opts.timeout, &fields)
     }
 
-    /// The loaded server's port — without starting it (a language check never loads a model).
-    fn port_if_ready(&self) -> anyhow::Result<u16> {
+    /// Claim the loaded server for one request — without starting it.
+    fn lease_if_ready(&self) -> anyhow::Result<Lease<'_>> {
         let mut st = self.state.lock().unwrap();
         let alive = st.child.as_mut().map(|c| matches!(c.try_wait(), Ok(None))).unwrap_or(false);
         match (st.phase, st.port) {
-            (Phase::Ready, Some(port)) if alive => Ok(port),
-            (phase, _) => bail!("{} is not loaded ({phase:?}); not starting it just to check the language", self.s.model_id),
+            (Phase::Ready, Some(port)) if alive => {
+                st.in_flight += 1;
+                st.last_used = Some(Instant::now());
+                Ok(Lease { owner: self, port })
+            }
+            (phase, _) => bail!("{} is not loaded ({phase:?})", self.s.model_id),
         }
     }
 
@@ -525,8 +738,8 @@ impl WhisperServerTranscriber {
     }
 }
 
+/// A load that finished (the child itself already sits in the state).
 struct Started {
-    child: Child,
     port: u16,
     load_ms: u64,
     vram_used_mb: Option<u64>,
@@ -544,9 +757,10 @@ impl Transcriber for WhisperServerTranscriber {
     }
 
     fn transcribe(&self, wav_path: &Path, opts: &TranscribeOpts) -> anyhow::Result<RawTranscript> {
-        let port = match self.ensure_ready() {
-            Ok(port) => port,
+        let lease = match self.ensure_ready() {
+            Ok(lease) => lease,
             Err(Unavailable::NoRoom(why)) => bail!("{why} — close something that uses the GPU and press Retry, or run on the CPU"),
+            Err(Unavailable::Unloaded(why)) => bail!("{why} — press Retry to load it again"),
             Err(Unavailable::Failed(why)) => {
                 tracing::warn!(model = %self.s.model_id, "resident unavailable ({why}); transcribing with a per-run whisper-cli instead");
                 return self.fallback.transcribe(wav_path, opts);
@@ -554,12 +768,9 @@ impl Transcriber for WhisperServerTranscriber {
         };
         let params = self.params(opts);
         let started = Instant::now();
-        let parsed = self.post(port, wav_path, opts, &params)?;
-        {
-            let mut st = self.state.lock().unwrap();
-            st.requests += 1;
-            st.last_used = Some(Instant::now());
-        }
+        let parsed = self.post(lease.port, wav_path, opts, &params)?;
+        self.state.lock().unwrap().requests += 1;
+        drop(lease);
         let secs = parsed.duration.unwrap_or(0.0);
         tracing::info!(
             model = %self.s.model_id,
@@ -585,7 +796,7 @@ impl Transcriber for WhisperServerTranscriber {
         if !self.s.language_check {
             bail!("the language check is off (DICTAPHONE_LANGUAGE_CHECK=0)");
         }
-        let port = self.port_if_ready()?;
+        let lease = self.lease_if_ready()?;
         let started = Instant::now();
         let fields = [
             ("language", "auto".to_string()),
@@ -593,12 +804,9 @@ impl Transcriber for WhisperServerTranscriber {
             ("response_format", "verbose_json".to_string()),
             ("no_language_probabilities", "false".to_string()),
         ];
-        let parsed = self.post_fields(port, wav_path, opts.timeout, &fields)?;
-        {
-            let mut st = self.state.lock().unwrap();
-            st.requests += 1;
-            st.last_used = Some(Instant::now());
-        }
+        let parsed = self.post_fields(lease.port, wav_path, opts.timeout, &fields)?;
+        self.state.lock().unwrap().requests += 1;
+        drop(lease);
         let probe = language_probe(&parsed).ok_or_else(|| anyhow!("{} returned no language probabilities", self.s.model_id))?;
         tracing::info!(
             model = %self.s.model_id,
@@ -610,14 +818,18 @@ impl Transcriber for WhisperServerTranscriber {
         Ok(probe)
     }
 
+    fn can_identify_language(&self) -> bool {
+        self.s.language_check
+    }
+
     fn resident_status(&self) -> Option<ResidentStatus> {
         Some(self.status())
     }
 
     fn warm_up(&self) -> anyhow::Result<()> {
         match self.ensure_ready() {
-            Ok(_) => Ok(()),
-            Err(Unavailable::NoRoom(why)) | Err(Unavailable::Failed(why)) => Err(anyhow!(why)),
+            Ok(_lease) => Ok(()),
+            Err(Unavailable::NoRoom(why)) | Err(Unavailable::Failed(why)) | Err(Unavailable::Unloaded(why)) => Err(anyhow!(why)),
         }
     }
 
@@ -774,8 +986,10 @@ pub fn language_probe(parsed: &ServerJson) -> Option<LanguageProbe> {
     let probs = parsed.language_probabilities.as_ref()?;
     let mut top: Vec<(String, f32)> = probs.iter().map(|(k, v)| (k.clone(), *v)).collect();
     top.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
-    top.truncate(5);
+    // Keep every language worth adding up: the wrong-language rule sums whole families (no, nn, da,
+    // sv), and a top-five cut can drop a family member that tips the sum (review 2026-09-24).
     let (detected, probability) = top.first().cloned()?;
+    top.retain(|(_, p)| *p >= 0.001);
     Some(LanguageProbe { detected, probability, top, model_id: None })
 }
 
@@ -812,7 +1026,12 @@ mod tests {
         let p = language_probe(&parsed).unwrap();
         assert_eq!(p.detected, "en");
         assert!(p.probability > 0.95, "{}", p.probability);
-        assert!(p.top.len() <= 5 && p.top[0].0 == "en");
+        assert_eq!(p.top[0].0, "en");
+        // The whole table down to 0.1 %, highest first — not a top-five cut, which could drop a
+        // family member the wrong-language rule adds up (this real output has seven such entries).
+        assert!(p.top.windows(2).all(|w| w[0].1 >= w[1].1));
+        assert!(p.top.iter().all(|(_, v)| *v >= 0.001));
+        assert!(p.top.len() > 5, "{:?}", p.top);
         assert_eq!(full_name_to_code(parsed.language.as_deref()), Some("no"));
     }
 

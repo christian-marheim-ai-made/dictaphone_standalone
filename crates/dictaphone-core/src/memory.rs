@@ -417,8 +417,15 @@ impl MemoryStore {
 
 /// Lowercase + strip surrounding punctuation (matches the flag tokenizer's notion of a word core).
 fn core(word: &str) -> String {
+    bare(word).to_lowercase()
+}
+
+/// The word without surrounding punctuation, case kept. A learned pair stores this, so the
+/// suggestion's snippet and replacement are words the page can find and apply (review 2026-09-24:
+/// "tokyo," → "Tokio," learned before a comma could never be applied).
+fn bare(word: &str) -> String {
     word.trim_matches(|c: char| matches!(c, '.' | ',' | '!' | '?' | ';' | ':' | '"' | '\'' | '(' | ')'))
-        .to_lowercase()
+        .to_string()
 }
 
 struct Tok {
@@ -504,9 +511,9 @@ fn word_substitutions(raw: &str, verbatim: &str) -> Vec<(String, String)> {
                 k += 1;
             }
             if dels.len() == 1 && ins.len() == 1 {
-                let old = a[dels[0]].orig.clone();
-                let new = b[ins[0]].orig.clone();
-                if core(&old) != core(&new) {
+                let old = bare(&a[dels[0]].orig);
+                let new = bare(&b[ins[0]].orig);
+                if core(&old) != core(&new) && !old.is_empty() && !new.is_empty() {
                     subs.push((old, new));
                 }
             }
@@ -543,6 +550,18 @@ mod tests {
         }
         assert_eq!(counts(&mem), vec![("tokyo".into(), "Tokio".into(), 1)]);
         assert_eq!(taught.len(), 1);
+    }
+
+    /// Review 2026-09-24: a correction made to a word before a comma was learned WITH the comma
+    /// ("tokyo," → "Tokio,"), and its one-click Apply could never match a word. Learned bare.
+    #[test]
+    fn a_correction_next_to_punctuation_is_learned_without_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let mem = MemoryStore::open(dir.path().join("m.json")).unwrap();
+        mem.relearn("Vi bruker tokyo, serde og axum.", "Vi bruker Tokio, serde og axum.", Lang::No, &[]).unwrap();
+        assert_eq!(counts(&mem), vec![("tokyo".into(), "Tokio".into(), 1)]);
+        let s = mem.suggest("Start tokyo nå", Lang::No);
+        assert_eq!(s.iter().map(|c| (c.recognized.as_str(), c.corrected.as_str())).collect::<Vec<_>>(), vec![("tokyo", "Tokio")]);
     }
 
     #[test]

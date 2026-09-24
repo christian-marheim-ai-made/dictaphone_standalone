@@ -2,11 +2,13 @@
 //! recognition so an all-silent or badly-clipped recording is surfaced early, and provides the
 //! ground-truth "is this segment actually silence?" signal the CLI's JSON can't give us.
 //!
-//! Silence is judged against the recording's OWN speech level, never a fixed loudness (SI-9): a
-//! quiet laptop mic delivers speech at a fifth of what a headset does, and a fixed reference
-//! flagged 14 of 15 real-speech segments on the laptop as "possible non-speech". The calibration
-//! (measured 2026-09-23 on the three laptop recordings, 15 real-speech segments and 9 gaps, see
-//! `docs/PLAN-NORWEGIAN-INTEGRATION.md` §11) is in the constants below.
+//! A segment's silence is judged against the recording's OWN speech level, never a fixed loudness
+//! (SI-9): a quiet laptop mic delivers speech at a fifth of what a headset does, and a fixed
+//! reference flagged 14 of 15 real-speech segments on the laptop as "possible non-speech". The
+//! calibration (measured 2026-09-23 on the three laptop recordings, 15 real-speech segments and 9
+//! gaps, see `docs/PLAN-NORWEGIAN-INTEGRATION.md` §11) is in the constants below. A whole recording
+//! is near-silent only when less than 0.2 s of it is audible at all — however long the take, and
+//! however little of it is speech (review 2026-09-24).
 
 use crate::transcript::model::QualityReport;
 
@@ -19,11 +21,13 @@ const SPEECH_FLOOR: f32 = 0.015;
 /// |sample| above this counts as clipping.
 const CLIP_LEVEL: f32 = 0.98;
 
-/// A recording is near-silent when even its loudest 5 % of frames stay below this RMS. Measured:
-/// real speech recordings have that level at 0.013–0.023 even on the quiet laptop mic (≥ 3.3×
-/// above), the room-noise gaps between words sit at 0.0009–0.0016 (≥ 2.5× below), digital silence
-/// at 0. The old `speech_ratio < 0.02` rule passed one real laptop recording by only 1.4×.
-const NEAR_SILENT_P95: f32 = 0.004;
+/// A frame this loud (RMS) is audible. Measured: real speech frames on the quiet laptop mic reach
+/// 0.013–0.023, the room-noise gaps between words sit at 0.0009–0.0016, digital silence at 0.
+const AUDIBLE: f32 = 0.004;
+/// A recording is near-silent — recognition is skipped — when fewer than this many frames (0.2 s)
+/// are audible. Counted, not a percentile of the take: a percentile made one short sentence in a
+/// long take "near-silent" (4 s of speech in 60 s was never transcribed — review 2026-09-24).
+const NEAR_SILENT_FRAMES: usize = 10;
 
 /// A segment's loudness is its p90 frame RMS divided by the recording's speech level (p90 frame RMS
 /// of the whole recording). Measured: real-speech segments 0.65–1.56, gaps 0.01–0.15. Linear ramp
@@ -66,7 +70,7 @@ pub fn analyze(samples16k: &[f32]) -> QualityReport {
     let frames = frame_rms(samples16k);
     let speech_frames = frames.iter().filter(|&&r| r > SPEECH_FLOOR).count();
     let speech_ratio = if frames.is_empty() { 0.0 } else { speech_frames as f32 / frames.len() as f32 };
-    let loud_level = percentile(&frames, 95.0);
+    let audible = frames.iter().filter(|&&r| r >= AUDIBLE).count();
 
     QualityReport {
         duration_ms,
@@ -74,9 +78,24 @@ pub fn analyze(samples16k: &[f32]) -> QualityReport {
         peak,
         clipping_ratio,
         speech_ratio,
-        near_silent: loud_level < NEAR_SILENT_P95,
+        near_silent: audible < NEAR_SILENT_FRAMES,
         clipped: clipping_ratio > 0.005,
-        speech_level: percentile(&frames, 90.0),
+        speech_level: speech_level(&frames),
+    }
+}
+
+/// The recording's speech level. While speech fills most of the take, the p90 of all its frames
+/// (the S1b calibration, unchanged). When it does not — a short sentence in a long take, pauses
+/// dominating — the p90 of all frames is room noise, pauses would be judged against noise and
+/// score as speech; then it is the p90 of the frames clearly above the noise floor (4× the take's
+/// p5) instead (review 2026-09-24).
+fn speech_level(frames: &[f32]) -> f32 {
+    let gate = (percentile(frames, 5.0) * 4.0).max(1e-4);
+    let voiced: Vec<f32> = frames.iter().copied().filter(|&r| r > gate).collect();
+    if voiced.len() * 2 >= frames.len() || voiced.len() < NEAR_SILENT_FRAMES {
+        percentile(frames, 90.0)
+    } else {
+        percentile(&voiced, 90.0)
     }
 }
 
@@ -90,11 +109,11 @@ pub struct SilenceProxy {
 impl SilenceProxy {
     pub fn new(samples16k: &[f32]) -> Self {
         let frames = frame_rms(samples16k);
-        let speech_level = percentile(&frames, 90.0);
+        let speech_level = speech_level(&frames);
         SilenceProxy { frames, speech_level }
     }
 
-    /// The recording's speech level: p90 of its 20 ms frame RMS.
+    /// The recording's speech level (see [`speech_level`]).
     pub fn speech_level(&self) -> f32 {
         self.speech_level
     }

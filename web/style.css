@@ -258,4 +258,5 @@ mark.diff { background: #6b4a1f; }
 .engine-btn { margin-left: auto; padding: 3px 10px; font-size: 12px; }
 
 .flag-chip.wrong_language { background: var(--danger); color: #fff; }
+.flag-chip.language_unchecked { background: var(--warn); color: #000; }
 .wrong-lang-btn { background: var(--danger); }

@@ -115,8 +115,12 @@ impl TranscriptStore {
         read_json_opt(&self.dir(id).join("editorial.json"))
     }
 
-    /// Save one compare result as `alt/<model_id>.json` (replacing that model's previous one).
+    /// Save one compare result as `alt/<model_id>.json` (replacing that model's previous one). Never
+    /// re-creates a recording that was deleted meanwhile.
     pub fn write_alternate(&self, id: Uuid, alt: &Alternate) -> Result<()> {
+        if !self.dir(id).is_dir() {
+            anyhow::bail!("recording {id} was deleted; its compare result is dropped");
+        }
         let dir = self.dir(id).join("alt");
         std::fs::create_dir_all(&dir)?;
         write_json_atomic(&dir.join(format!("{}.json", crate::config::sanitize_id(&alt.model_id))), alt)
@@ -152,11 +156,23 @@ impl TranscriptStore {
         let dir = self.dir(id);
         let target = dir.join("history").join(chrono::Utc::now().format("%Y%m%dT%H%M%S%.3fZ").to_string());
         std::fs::create_dir_all(&target)?;
+        let mut moved: Vec<(PathBuf, PathBuf)> = Vec::new();
         for name in ["raw.json", "verbatim.json", "editorial.json", "whisper_run.log", "alt"] {
             let from = dir.join(name);
-            if from.exists() {
-                std::fs::rename(&from, target.join(name)).with_context(|| format!("archiving {}", from.display()))?;
+            if !from.exists() {
+                continue;
             }
+            let to = target.join(name);
+            if let Err(e) = std::fs::rename(&from, &to) {
+                // Put back what was already moved: a failed archive leaves the transcript whole,
+                // never half in history (review 2026-09-24).
+                for (from, to) in moved.iter().rev() {
+                    let _ = std::fs::rename(to, from);
+                }
+                let _ = std::fs::remove_dir_all(&target);
+                return Err(e).with_context(|| format!("archiving {}", from.display()));
+            }
+            moved.push((from, to));
         }
         if dir.join("meta.json").exists() {
             std::fs::copy(dir.join("meta.json"), target.join("meta.json"))?;

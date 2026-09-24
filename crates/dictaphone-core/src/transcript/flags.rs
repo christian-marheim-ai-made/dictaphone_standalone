@@ -289,6 +289,27 @@ mod tests {
         assert!(k.contains(&FlagKind::Date), "March should flag");
     }
 
+    /// Review 2026-09-24: numbers from 21 to 99 written as words — one word in Norwegian, hyphenated
+    /// in English — never got the Number flag, so a tjuefem/tjueni mishearing went unpointed.
+    #[test]
+    fn compound_number_words_are_flagged_as_numbers() {
+        let numbers = |text: &str, pack| {
+            let f = compute_flags(&raw(vec![seg(0, text, 0.95, 0.0)]), pack, &[], 0.55);
+            pairs(&f)
+                .into_iter()
+                .filter(|(k, _)| *k == FlagKind::Number)
+                .map(|(_, s)| s.trim_end_matches(|c: char| c.is_ascii_punctuation()).to_string())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(numbers("Vi trenger tjuefem servere, ikke tjueni.", &NO), vec!["tjuefem", "tjueni"]);
+        assert_eq!(numbers("Det er tjueen igjen.", &NO), vec!["tjueen"]);
+        assert_eq!(numbers("Vi treng femtiåtte serverar.", &NN), vec!["femtiåtte"]);
+        assert_eq!(numbers("We need twenty-five servers, not twenty-nine.", &EN), vec!["twenty-five", "twenty-nine"]);
+        // …and ordinary words that merely start like a number do not.
+        assert!(numbers("Vi trenger totalt seks, tretti prosent treffer, en tiende del.", &NO).iter().all(|w| w == "seks" || w == "tretti"));
+        assert!(numbers("A tenant and a well-known one-off.", &EN).is_empty(), "{:?}", numbers("A tenant and a well-known one-off.", &EN));
+    }
+
     #[test]
     fn flags_low_confidence_and_repetition() {
         let r = raw(vec![seg(0, "the the the the plan", 0.30, 0.0)]);

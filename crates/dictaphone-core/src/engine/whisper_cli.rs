@@ -187,6 +187,9 @@ impl Transcriber for WhisperCliTranscriber {
         let mut child = cmd.spawn().with_context(|| {
             format!("failed to launch whisper-cli at {}", self.cfg.binary.display())
         })?;
+        // Like the resident servers: if the app dies (even killed), this recognizer dies with it —
+        // it is also the fallback that takes a job when a resident cannot start.
+        super::jobobject::bind_to_app_lifetime(&child);
 
         match child.wait_timeout(opts.timeout).context("waiting for whisper-cli")? {
             Some(status) => {

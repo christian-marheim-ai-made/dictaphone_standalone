@@ -406,6 +406,56 @@ fn real_speech_on_a_quiet_laptop_mic_is_not_judged_silent() {
     assert!(judged.iter().all(|&p| p < 0.40), "real speech judged as silence: {judged:?}");
 }
 
+/// Room noise at the level measured between words on the laptop (≈0.0012 RMS), deterministic.
+fn room_noise(n: usize) -> Vec<f32> {
+    let mut x = 12_345u32;
+    (0..n)
+        .map(|_| {
+            x = x.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            ((x >> 8) as f32 / (1u32 << 24) as f32 * 2.0 - 1.0) * 0.0021
+        })
+        .collect()
+}
+
+/// `speech_secs` of the owner's real laptop speech (from 1.44 s into the embedded dictation),
+/// then room noise up to `total_secs`.
+fn sparse_take(speech_secs: f32, total_secs: f32) -> Vec<f32> {
+    let dir = tempfile::tempdir().unwrap();
+    let wav_path = dir.path().join("trades.wav");
+    std::fs::write(&wav_path, TRADES_WAV).unwrap();
+    let s = wav::read_wav_16k_mono(&wav_path).unwrap();
+    let a = (1.44 * 16_000.0) as usize;
+    let mut take = s[a..a + (speech_secs * 16_000.0) as usize].to_vec();
+    take.extend(room_noise((total_secs * 16_000.0) as usize - take.len()));
+    take
+}
+
+/// Review 2026-09-24: a short sentence in a long take was "near-silent — recognition skipped" and
+/// could never be transcribed (4 s of speech in 60 s, 20 s in 300 s). Counting audible frames
+/// calls it speech — and a take with nothing audible in it is still near-silent.
+#[test]
+fn a_short_sentence_in_a_long_quiet_take_is_transcribed() {
+    for (speech, total) in [(2.5, 60.0), (4.0, 60.0), (20.0, 300.0)] {
+        let q = crate::audio::analysis::analyze(&sparse_take(speech, total));
+        assert!(!q.near_silent, "{speech} s of speech in {total} s was judged near-silent");
+    }
+    assert!(crate::audio::analysis::analyze(&room_noise(60 * 16_000)).near_silent);
+}
+
+/// Review 2026-09-24: with speech in under ~15 % of a take, the take's p90 was room noise, so a
+/// pause was judged against noise and scored as speech — a hallucination over it could never be
+/// flagged. Now the pauses read as silence and the speech still reads as speech.
+#[test]
+fn in_a_sparse_take_the_pauses_read_as_silence_and_the_speech_as_speech() {
+    for (speech, total) in [(6.0, 60.0), (9.0, 60.0)] {
+        let p = crate::audio::analysis::SilenceProxy::new(&sparse_take(speech, total));
+        let pause = p.no_speech(30_000, 34_000);
+        assert!(pause >= 0.60, "{speech} s in {total} s: a 4 s pause scored {pause}");
+        let talk = p.no_speech(0, (speech * 1000.0) as i64);
+        assert!(talk < 0.40, "{speech} s in {total} s: the speech itself scored {talk}");
+    }
+}
+
 // --- S2: a model per language, and read-only compare ---
 
 fn three_fake_models() -> Arc<crate::engine::registry::Engines> {
@@ -595,11 +645,11 @@ fn retranscribe_refuses_what_it_cannot_do() {
     let mut m = store.get_meta(id).unwrap();
     m.state = JobState::Transcribing;
     store.save_meta(&m).unwrap();
-    assert!(jobs.retranscribe(id, Lang::No).unwrap_err().contains("still being processed"));
+    assert!(jobs.retranscribe(id, Lang::No).unwrap_err().to_string().contains("still being processed"));
     m.state = JobState::ReadyForReview;
     store.save_meta(&m).unwrap();
     store.delete_audio(id).unwrap();
-    assert!(jobs.retranscribe(id, Lang::No).unwrap_err().contains("audio was deleted"));
+    assert!(jobs.retranscribe(id, Lang::No).unwrap_err().to_string().contains("audio was deleted"));
     assert!(!store.dir(id).join("history").exists(), "a refused retranscribe archives nothing");
 }
 
@@ -668,10 +718,11 @@ fn the_judge_uses_its_own_table_and_norwegian_speech_is_not_flagged() {
     assert_eq!(nb.calls(), vec!["transcribe no table=false"]);
 }
 
-/// A judge that cannot answer (per-run engine, not loaded, check off) skips the check: the job
-/// still completes, with no flag and no evidence in RAW.
+/// A judge that cannot identify languages at all (a per-run engine, or the check switched off) is
+/// not asked, and nothing is claimed about the language — by design (README: the check needs
+/// resident servers).
 #[test]
-fn a_judge_that_cannot_answer_skips_the_check_and_the_job_completes() {
+fn a_judge_that_cannot_identify_languages_is_not_asked() {
     use crate::transcript::lang::Lang;
     use crate::transcript::model::FlagKind;
     let dir = tempfile::tempdir().unwrap();
@@ -682,9 +733,35 @@ fn a_judge_that_cannot_answer_skips_the_check_and_the_job_completes() {
     let jobs = JobManager::new(store.clone(), engines, config.clone(), memory);
 
     let id = ready_recording(&store, &jobs, Lang::No);
-    assert!(!store.get_meta(id).unwrap().flags.iter().any(|f| f.kind == FlagKind::WrongLanguage));
+    let flags = store.get_meta(id).unwrap().flags;
+    assert!(!flags.iter().any(|f| matches!(f.kind, FlagKind::WrongLanguage | FlagKind::LanguageUnchecked)), "{flags:?}");
     assert!(store.read_raw(id).unwrap().unwrap().language_probe.is_none());
-    assert_eq!(judge.calls(), vec!["identify"], "it was asked, and could not tell");
+    assert!(judge.calls().is_empty(), "a judge that cannot identify is not asked");
+}
+
+/// A judge that can check but cannot right now (not loaded, and loading it fails — no room on the
+/// GPU): the recording SAYS it was not checked. An empty flag list must not look like a passed
+/// check (review 2026-09-24: after a break every NO recording went unchecked, silently).
+#[test]
+fn a_judge_that_cannot_check_now_says_so_on_the_recording() {
+    use crate::transcript::lang::Lang;
+    use crate::transcript::model::FlagKind;
+    let dir = tempfile::tempdir().unwrap();
+    let config = test_config(dir.path().to_path_buf());
+    let store = Arc::new(TranscriptStore::open(config.recordings_dir()).unwrap());
+    let memory = Arc::new(crate::memory::MemoryStore::open(config.data_dir.join("memory.json")).unwrap());
+    let why = "no room on the GPU: 3000 MB free, needs about 4100 MB plus the 2048 MB reserve";
+    let (engines, judge, _nb) = judge_and_nb(FakeTranscriber::refusing_to_identify("large-v3", why));
+    let jobs = JobManager::new(store.clone(), engines, config.clone(), memory);
+
+    let id = ready_recording(&store, &jobs, Lang::No);
+    let m = store.get_meta(id).unwrap();
+    assert_eq!(m.state, JobState::ReadyForReview, "the job still completes");
+    let first = &m.flags[0];
+    assert_eq!(first.kind, FlagKind::LanguageUnchecked, "{:?}", m.flags);
+    assert!(first.note.contains("large-v3 could not check it") && first.note.contains("no room on the GPU"), "{}", first.note);
+    assert!(store.read_raw(id).unwrap().unwrap().language_probe.is_none());
+    assert_eq!(judge.calls(), vec!["identify", "identify"], "asked, loaded, asked again");
 }
 
 // --- L2: the runtime-free job runner ---
@@ -822,5 +899,94 @@ fn a_panicking_job_does_not_stop_the_runner() {
     let first = queued_recording(&store, &jobs);
     let second = queued_recording(&store, &jobs);
     assert!(matches!(jobs.wait_settled(second, Duration::from_secs(15)), Waited::Settled(m) if m.state == JobState::ReadyForReview));
-    assert_eq!(store.get_meta(first).unwrap().state, JobState::Transcribing, "the panicked job stays where it was (REGISTER 24)");
+    // …and the panicked one ends as it did under tokio: Failed, saying why (REGISTER 24).
+    let m = store.get_meta(first).unwrap();
+    assert_eq!(m.state, JobState::Failed);
+    assert!(m.failure_reason.as_deref().unwrap_or("").contains("the engine crashed"), "{:?}", m.failure_reason);
+}
+
+/// A transcriber that notes its label in a shared log and takes `ms` — shows the worker's order.
+pub(crate) struct Ordered {
+    pub label: String,
+    pub log: Arc<std::sync::Mutex<Vec<String>>>,
+    pub ms: u64,
+}
+
+impl crate::engine::Transcriber for Ordered {
+    fn describe(&self, opts: &crate::engine::TranscribeOpts) -> crate::transcript::model::EngineInfo {
+        FakeTranscriber::named(&self.label).describe(opts)
+    }
+
+    fn transcribe(&self, wav: &std::path::Path, opts: &crate::engine::TranscribeOpts) -> anyhow::Result<crate::transcript::model::RawTranscript> {
+        self.log.lock().unwrap().push(self.label.clone());
+        std::thread::sleep(Duration::from_millis(self.ms));
+        FakeTranscriber::named(&self.label).transcribe(wav, opts)
+    }
+}
+
+/// Models a (serves every language), b and c (compare only), all noting into one log.
+pub(crate) fn ordered_models(ms: u64) -> (Arc<crate::engine::registry::Engines>, Arc<std::sync::Mutex<Vec<String>>>) {
+    use crate::engine::registry::{Engines, RegisteredModel};
+    let log: Arc<std::sync::Mutex<Vec<String>>> = Arc::default();
+    let m = |id: &str| RegisteredModel {
+        id: id.into(),
+        path: None,
+        engine: Arc::new(Ordered { label: id.into(), log: log.clone(), ms }),
+    };
+    (Arc::new(Engines::with_models(vec![m("a"), m("b"), m("c")], &std::collections::BTreeMap::new())), log)
+}
+
+/// A dictation waits for the comparison already running, never for the ones queued behind it — the
+/// old fair semaphore's behaviour, lost in L2 (review 2026-09-24: about 7 minutes instead of 31 s
+/// with the real compare numbers).
+#[test]
+fn a_dictation_goes_before_queued_comparisons() {
+    use crate::jobs::manager::Waited;
+    use crate::transcript::lang::Lang;
+    let dir = tempfile::tempdir().unwrap();
+    let config = test_config(dir.path().to_path_buf());
+    let store = Arc::new(TranscriptStore::open(config.recordings_dir()).unwrap());
+    let memory = Arc::new(crate::memory::MemoryStore::open(config.data_dir.join("memory.json")).unwrap());
+    let (engines, log) = ordered_models(250);
+    let jobs = JobManager::new(store.clone(), engines, config, memory);
+
+    let x = ready_recording(&store, &jobs, Lang::En);
+    assert_eq!(jobs.compare(x, None).unwrap(), vec!["b", "c"]);
+    std::thread::sleep(Duration::from_millis(80)); // b is running, c is queued
+    let y = queued_recording(&store, &jobs);
+    assert!(matches!(jobs.wait_settled(y, Duration::from_secs(15)), Waited::Settled(_)));
+    assert!(matches!(jobs.wait_settled(x, Duration::from_secs(15)), Waited::Settled(_)));
+    assert_eq!(*log.lock().unwrap(), vec!["a", "b", "a", "c"], "the dictation waited behind a queued comparison");
+}
+
+/// A model named twice in a compare request runs once — a repeat used to clear "pending" while the
+/// second run still went, letting a re-transcribe in between (review 2026-09-24).
+#[test]
+fn a_model_named_twice_is_compared_once() {
+    use crate::jobs::manager::Waited;
+    use crate::transcript::lang::Lang;
+    let dir = tempfile::tempdir().unwrap();
+    let config = test_config(dir.path().to_path_buf());
+    let store = Arc::new(TranscriptStore::open(config.recordings_dir()).unwrap());
+    let memory = Arc::new(crate::memory::MemoryStore::open(config.data_dir.join("memory.json")).unwrap());
+    let (engines, log) = ordered_models(10);
+    let jobs = JobManager::new(store.clone(), engines, config, memory);
+    let x = ready_recording(&store, &jobs, Lang::En);
+    assert_eq!(jobs.compare(x, Some(vec!["b".into(), "b".into()])).unwrap(), vec!["b"]);
+    assert!(matches!(jobs.wait_settled(x, Duration::from_secs(15)), Waited::Settled(_)));
+    assert_eq!(*log.lock().unwrap(), vec!["a", "b"]);
+}
+
+/// "Wait with no limit" is `Duration::MAX` — and must not overflow into a panic (review
+/// 2026-09-24: `Instant + Duration::MAX` panicked in the caller's thread).
+#[test]
+fn waiting_without_a_limit_does_not_panic() {
+    use crate::jobs::manager::Waited;
+    let dir = tempfile::tempdir().unwrap();
+    let config = test_config(dir.path().to_path_buf());
+    let store = Arc::new(TranscriptStore::open(config.recordings_dir()).unwrap());
+    let memory = Arc::new(crate::memory::MemoryStore::open(config.data_dir.join("memory.json")).unwrap());
+    let jobs = JobManager::new(store.clone(), fake_engines(), config, memory);
+    let id = queued_recording(&store, &jobs);
+    assert!(matches!(jobs.wait_settled(id, Duration::MAX), Waited::Settled(_)));
 }

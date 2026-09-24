@@ -13,7 +13,7 @@ use std::time::Duration;
 use serde::Serialize;
 
 use super::fake::FakeTranscriber;
-use super::resident::{NvidiaSmi, ResidentSettings, ResidentStatus, VramProbe, WhisperServerTranscriber};
+use super::resident::{GpuBudget, NvidiaSmi, ResidentSettings, ResidentStatus, VramProbe, WhisperServerTranscriber};
 use super::whisper_cli::WhisperCliTranscriber;
 use super::Transcriber;
 use crate::config::{Config, EngineConfig};
@@ -73,14 +73,16 @@ impl Engines {
                 _ => Engines::single("fake", None, Arc::new(FakeTranscriber::default())),
             },
             EngineConfig::Whisper(w) => {
-                let probe: Arc<dyn VramProbe> = Arc::new(NvidiaSmi);
+                // One budget for every resident: starts at the same moment cannot all pass the
+                // GPU guard on the same free memory (review 2026-09-24).
+                let budget = GpuBudget::new(Arc::new(NvidiaSmi) as Arc<dyn VramProbe>);
                 let models = w
                     .models
                     .iter()
                     .map(|m| {
                         let cli: Arc<dyn Transcriber> = Arc::new(WhisperCliTranscriber::new(w.cli_for(m)));
                         let engine = match &w.server_binary {
-                            Some(server) => Arc::new(WhisperServerTranscriber::new(
+                            Some(server) => Arc::new(WhisperServerTranscriber::with_budget(
                                 ResidentSettings {
                                     model_id: m.id.clone(),
                                     server_binary: server.clone(),
@@ -93,7 +95,7 @@ impl Engines {
                                     vram_reserve_mb: w.vram_reserve_mb,
                                     language_check: w.language_check,
                                 },
-                                probe.clone(),
+                                budget.clone(),
                                 cli,
                             )) as Arc<dyn Transcriber>,
                             None => cli,
@@ -184,40 +186,42 @@ impl Engines {
         self.get(id).map(|m| m.engine.unload(why))
     }
 
-    /// Load one model's resident in the background (it logs its own outcome).
+    /// Load one model's resident in the background (it logs its own outcome). The thread holds only
+    /// that engine, never the registry: a host that drops its dictaphone gets the load cancelled.
     pub fn load_in_background(engines: &Arc<Engines>, id: &str) -> bool {
-        if engines.get(id).is_none() {
+        let Some(engine) = engines.get(id).map(|m| m.engine.clone()) else {
             return false;
-        }
-        let (weak, id) = (Arc::downgrade(engines), id.to_string());
+        };
+        let id = id.to_string();
         std::thread::spawn(move || {
-            if let Some(e) = weak.upgrade() {
-                if let Some(m) = e.get(&id) {
-                    if let Err(err) = m.engine.warm_up() {
-                        tracing::warn!(model = %id, "resident: load on request did not complete — {err}");
-                    }
-                }
+            if let Err(err) = engine.warm_up() {
+                tracing::warn!(model = %id, "resident: load on request did not complete — {err}");
             }
         });
         true
     }
 
     /// Load the models that serve a language, one after another, in the background — so the first
-    /// dictation after start-up does not wait for a model load. Sequential on purpose: each start's
-    /// VRAM check then sees the previous model already loaded.
+    /// dictation after start-up does not wait for a model load. The thread looks the registry up
+    /// again before each model and holds only the engine it is loading, so dropping the dictaphone
+    /// stops the warm-up (and cancels the load in progress, see `Drop`).
     pub fn warm_up_in_background(engines: &Arc<Engines>) {
         let weak = Arc::downgrade(engines);
+        let ids: Vec<String> = engines.serving_models().iter().map(|m| m.id.clone()).collect();
         std::thread::spawn(move || {
-            let Some(e) = weak.upgrade() else { return };
-            for m in e.serving_models() {
-                if let Err(err) = m.engine.warm_up() {
-                    tracing::warn!(model = %m.id, "resident: warm-up did not complete — {err}");
+            for id in ids {
+                let Some(engine) = weak.upgrade().and_then(|e| e.get(&id).map(|m| m.engine.clone())) else {
+                    return;
+                };
+                if let Err(err) = engine.warm_up() {
+                    tracing::warn!(model = %id, "resident: warm-up did not complete — {err}");
                 }
             }
         });
     }
 
-    /// Every 30 s, stop residents idle past their timeout. The thread ends with the registry.
+    /// Every 30 s, stop residents idle past their timeout. The thread ends with the registry (it
+    /// holds only a weak reference).
     pub fn start_reaper(engines: &Arc<Engines>) {
         let weak: Weak<Engines> = Arc::downgrade(engines);
         std::thread::spawn(move || loop {
@@ -227,6 +231,16 @@ impl Engines {
                 m.engine.reap_if_idle();
             }
         });
+    }
+}
+
+impl Drop for Engines {
+    /// The registry is gone (the dictaphone was closed): stop every resident — including a load still
+    /// running on a warm-up or Load thread, which holds only that one engine and is cancelled here.
+    fn drop(&mut self) {
+        for m in &self.models {
+            m.engine.unload("the dictaphone was closed");
+        }
     }
 }
 

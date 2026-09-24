@@ -29,6 +29,9 @@ if ($Models) {
     $env:DICTAPHONE_MODEL_NN = 'nb-large'
 }
 $env:DICTAPHONE_DATA = $data
+# Throw-away means throw-away: Approve in the preview writes approved\ under %TEMP% only, never the
+# owner's clipboard (REGISTER 18; review 2026-09-24).
+$env:DICTAPHONE_CLIPBOARD = '0'
 $env:DICTAPHONE_WEB = Join-Path $root 'web'
 $env:DICTAPHONE_BIND = "127.0.0.1:$Port"
 $env:CARGO_TARGET_DIR = 'C:\claude-target\dictaphone'

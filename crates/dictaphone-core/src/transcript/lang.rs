@@ -125,7 +125,27 @@ impl LanguagePack {
     }
 
     pub fn is_number_word(&self, core: &str) -> bool {
-        self.number_words.contains(&core)
+        if self.number_words.contains(&core) {
+            return true;
+        }
+        // English writes 21–99 hyphenated: every part a number word ("twenty-five").
+        if core.contains('-') {
+            return core.split('-').all(|p| self.number_words.contains(&p));
+        }
+        // Norwegian writes them as one word: a tens word, then a unit ("tjuefem", "femtiåtte",
+        // "tjueen"). Review 2026-09-24: no number from 21 to 99 was ever flagged.
+        const TENS_ENDINGS: [&str; 4] = ["ti", "tjue", "tyve", "tredve"];
+        const ARTICLE_LIKE_UNITS: [&str; 3] = ["en", "ein", "ei"];
+        self.number_words.iter().any(|tens| {
+            tens.len() > 2
+                && TENS_ENDINGS.iter().any(|e| tens.ends_with(e))
+                && core.len() > tens.len()
+                && core.starts_with(tens)
+                && {
+                    let unit = &core[tens.len()..];
+                    self.number_words.contains(&unit) || ARTICLE_LIKE_UNITS.contains(&unit)
+                }
+        })
     }
 
     pub fn is_date_word(&self, core: &str) -> bool {

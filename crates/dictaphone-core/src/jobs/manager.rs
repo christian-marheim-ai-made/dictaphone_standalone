@@ -1,8 +1,10 @@
-//! The job runner (PLAN §7). ONE worker thread takes work from a channel in arrival order, so one
-//! recording is processed at a time and a long recognition can't stampede the machine — the single
-//! worker IS the one-job-at-a-time guarantee (it replaced a permit-of-one semaphore in S4b, L2). It
-//! needs no async runtime: the runner behaves the same under the app's tokio server, a plain
-//! `fn main`, or a game loop. The pipeline is:
+//! The job runner (PLAN §7). ONE worker thread takes work from a queue, so one recording is
+//! processed at a time and a long recognition can't stampede the machine — the single worker IS the
+//! one-job-at-a-time guarantee (it replaced a permit-of-one semaphore in S4b, L2). Transcriptions
+//! always go before comparisons: a dictation waits for the comparison already running, never for
+//! the ones queued behind it (as under the old fair semaphore — review 2026-09-24). It needs no
+//! async runtime: the runner behaves the same under the app's tokio server, a plain `fn main`, or a
+//! game loop. The pipeline is:
 //!
 //! ```text
 //! Recorded → Normalizing → Transcribing → PostProcessing → ReadyForReview   (or → Failed)
@@ -15,9 +17,8 @@
 //! transcribe a finished recording's audio with other models into read-only alternates — they queue
 //! on the same worker and never touch RAW, the revisions, the flags or the voice memory.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::path::Path;
-use std::sync::mpsc::{channel, Sender};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
@@ -39,7 +40,27 @@ use crate::transcript::store::TranscriptStore;
 #[derive(Clone)]
 pub struct JobManager {
     inner: Arc<Inner>,
-    tx: Sender<Work>,
+    /// Dropped with the last handle: closes the queue, and the worker ends after the work in hand.
+    _open: Arc<QueueOpen>,
+}
+
+/// Closes the queue when the last [`JobManager`] handle goes.
+struct QueueOpen(Arc<Inner>);
+
+impl Drop for QueueOpen {
+    fn drop(&mut self) {
+        self.0.queue.lock().unwrap().closed = true;
+        self.0.queue_ready.notify_all();
+    }
+}
+
+/// The worker's queue: transcriptions (new recordings, retries, re-transcriptions) are taken
+/// before comparisons.
+#[derive(Default)]
+struct Queue {
+    transcribe: VecDeque<Uuid>,
+    compare: VecDeque<(Uuid, String, Lang)>,
+    closed: bool,
 }
 
 struct Inner {
@@ -51,12 +72,32 @@ struct Inner {
     comparing: Mutex<HashMap<Uuid, Vec<String>>>,
     /// Notified each time the worker finishes a piece of work, so waiters re-check their recording.
     finished: (Mutex<()>, Condvar),
+    queue: Mutex<Queue>,
+    queue_ready: Condvar,
 }
 
 /// One piece of work for the worker, taken in arrival order.
 enum Work {
     Transcribe(Uuid),
     Compare { id: Uuid, model_id: String, language: Lang },
+}
+
+/// Why a job request was not carried out.
+#[derive(Debug)]
+pub enum JobError {
+    /// Refused, with a sentence for the user (the recording is busy, its audio was deleted, …).
+    Refused(String),
+    /// It failed underneath (disk, I/O) — not something the user did.
+    Failed(anyhow::Error),
+}
+
+impl std::fmt::Display for JobError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            JobError::Refused(why) => f.write_str(why),
+            JobError::Failed(e) => write!(f, "{e:#}"),
+        }
+    }
 }
 
 /// What [`JobManager::wait_settled`] saw.
@@ -83,25 +124,35 @@ impl JobManager {
             memory,
             comparing: Mutex::new(HashMap::new()),
             finished: (Mutex::new(()), Condvar::new()),
+            queue: Mutex::new(Queue::default()),
+            queue_ready: Condvar::new(),
         });
-        let (tx, rx) = channel::<Work>();
         let worker = inner.clone();
         std::thread::Builder::new()
             .name("dictaphone-jobs".into())
             .spawn(move || {
-                // Ends when every JobManager clone — every Sender — is gone.
-                for work in rx {
-                    // A panicking job must not take the runner down with it: under tokio a panic
-                    // ended only its own task. Its recording stays where it was (REGISTER 24).
+                // Ends when every JobManager clone is gone and the queue is empty.
+                while let Some(work) = worker.next() {
+                    // A panicking job must not take the runner down with it, and ends the way it did
+                    // under tokio (where the engine's panic came back as an error): a transcription
+                    // is marked Failed with the reason, a comparison is no longer pending.
+                    let (id, compared) = match &work {
+                        Work::Transcribe(id) => (*id, None),
+                        Work::Compare { id, model_id, .. } => (*id, Some(model_id.clone())),
+                    };
                     let w = &worker;
                     if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| w.handle(work))).is_err() {
-                        tracing::error!("job worker: a job panicked; the runner carries on with the next one");
+                        tracing::error!(%id, "job worker: a job panicked; the runner carries on with the next one");
+                        match compared {
+                            None => w.mark_failed(id, "the engine crashed while transcribing (a panic) — press Retry"),
+                            Some(model_id) => w.compare_done(id, &model_id),
+                        }
                         w.wake_waiters();
                     }
                 }
             })
             .expect("spawning the job worker thread");
-        JobManager { inner, tx }
+        JobManager { _open: Arc::new(QueueOpen(inner.clone())), inner }
     }
 
     pub fn engines(&self) -> &Arc<Engines> {
@@ -112,9 +163,8 @@ impl JobManager {
     /// worker thread and progress is observed by polling the recording's state (or
     /// [`JobManager::wait_settled`]).
     pub fn enqueue(&self, id: Uuid) {
-        if self.tx.send(Work::Transcribe(id)).is_err() {
-            tracing::error!(%id, "job worker is gone; the recording stays queued until the next start");
-        }
+        self.inner.queue.lock().unwrap().transcribe.push_back(id);
+        self.inner.queue_ready.notify_one();
     }
 
     /// On startup, re-queue anything that was mid-flight when the process last stopped, and resolve
@@ -144,7 +194,8 @@ impl JobManager {
     /// Block until the recording is transcribed, approved or failed and no comparison is running
     /// for it — or until `timeout`. For callers that are not a polling page (the facade, tests).
     pub fn wait_settled(&self, id: Uuid, timeout: Duration) -> Waited {
-        let deadline = Instant::now() + timeout;
+        // `Duration::MAX` means "no limit" — and must not overflow into a panic (review 2026-09-24).
+        let deadline = Instant::now().checked_add(timeout);
         let (lock, finished) = &self.inner.finished;
         // Holding the lock while checking means the worker's notification cannot slip in between
         // the check and the wait.
@@ -155,11 +206,16 @@ impl JobManager {
             if done && self.comparing(id).is_empty() {
                 return Waited::Settled(meta);
             }
-            let now = Instant::now();
-            if now >= deadline {
-                return Waited::TimedOut(meta);
+            match deadline {
+                Some(deadline) => {
+                    let now = Instant::now();
+                    if now >= deadline {
+                        return Waited::TimedOut(meta);
+                    }
+                    guard = finished.wait_timeout(guard, deadline - now).unwrap().0;
+                }
+                None => guard = finished.wait(guard).unwrap(),
             }
-            guard = finished.wait_timeout(guard, deadline - now).unwrap().0;
         }
     }
 
@@ -168,27 +224,31 @@ impl JobManager {
     /// Transcribe a finished recording again in `language` — the wrong-language flag's action. The
     /// old transcript, its revisions and alternates move to `history/<UTC>/`, what its Verbatim text
     /// taught the voice memory is withdrawn, and the pipeline runs again from the top.
-    pub fn retranscribe(&self, id: Uuid, language: Lang) -> Result<(), String> {
+    pub fn retranscribe(&self, id: Uuid, language: Lang) -> Result<(), JobError> {
         let store = &self.inner.store;
-        let mut meta = store.get_meta(id).ok_or_else(|| "recording not found".to_string())?;
+        let refuse = |why: &str| JobError::Refused(why.to_string());
+        let mut meta = store.get_meta(id).ok_or_else(|| refuse("recording not found"))?;
         if !matches!(meta.state, JobState::ReadyForReview | JobState::Approved | JobState::Failed) {
-            return Err("the recording is still being processed".into());
+            return Err(refuse("the recording is still being processed"));
         }
         if !store.audio_path(id).exists() {
-            return Err("the audio was deleted; it cannot be transcribed again".into());
+            return Err(refuse("the audio was deleted; it cannot be transcribed again"));
         }
         if !self.comparing(id).is_empty() {
-            return Err("a comparison is running; try again when it has finished".into());
+            return Err(refuse("a comparison is running; try again when it has finished"));
         }
-        if !meta.learned.is_empty() {
-            if let Ok(Some(raw)) = store.read_raw(id) {
-                let text = raw.text();
-                if let Err(e) = self.inner.memory.relearn(&text, &text, meta.language, &meta.learned) {
-                    tracing::warn!(%id, error = %e, "retranscribe: could not withdraw what the old transcript taught");
-                }
+        // Read the old text first, withdraw what it taught only once the archive succeeded: a failed
+        // archive then leaves the transcript and the voice memory exactly as they were (review
+        // 2026-09-24 — the memory used to be withdrawn first).
+        let old_text = if meta.learned.is_empty() { None } else { store.read_raw(id).ok().flatten().map(|r| r.text()) };
+        let archived = store
+            .archive_transcript(id)
+            .map_err(|e| JobError::Failed(e.context("could not archive the old transcript")))?;
+        if let Some(text) = old_text {
+            if let Err(e) = self.inner.memory.relearn(&text, &text, meta.language, &meta.learned) {
+                tracing::warn!(%id, error = %e, "retranscribe: could not withdraw what the old transcript taught");
             }
         }
-        let archived = store.archive_transcript(id).map_err(|e| format!("could not archive the old transcript: {e}"))?;
         tracing::info!(%id, from = %meta.language, to = %language, archived = %archived.display(), "retranscribe: queued");
         meta.language = language;
         meta.learned.clear();
@@ -199,7 +259,7 @@ impl JobManager {
         meta.transcribe_ms = None;
         meta.failure_reason = None;
         meta.state = JobState::Recorded;
-        store.save_meta(&meta).map_err(|e| e.to_string())?;
+        store.save_meta(&meta).map_err(JobError::Failed)?;
         self.enqueue(id);
         Ok(())
     }
@@ -229,6 +289,9 @@ impl JobManager {
             Some(list) => list.into_iter().filter(|m| engines.get(m).is_some()).collect(),
             None => engines.ids().into_iter().filter(|m| Some(m) != primary.as_ref()).collect(),
         };
+        // A model named twice runs once (a repeat used to clear "pending" while one still ran).
+        let mut seen = std::collections::HashSet::new();
+        let targets: Vec<String> = targets.into_iter().filter(|m| seen.insert(m.clone())).collect();
         if targets.is_empty() {
             return Err("there is no other model to compare with".into());
         }
@@ -241,17 +304,44 @@ impl JobManager {
             *entry = targets.clone();
         }
         tracing::info!(%id, language = %meta.language, models = ?targets, "compare: queued");
-        for model_id in &targets {
-            let work = Work::Compare { id, model_id: model_id.clone(), language: meta.language };
-            if self.tx.send(work).is_err() {
-                tracing::error!(%id, model = %model_id, "job worker is gone; the comparison was not queued");
+        {
+            let mut q = self.inner.queue.lock().unwrap();
+            for model_id in &targets {
+                q.compare.push_back((id, model_id.clone(), meta.language));
             }
         }
+        self.inner.queue_ready.notify_one();
         Ok(targets)
+    }
+
+    /// Forget a deleted recording's pending comparisons: queued ones are dropped, and one that is
+    /// running finds the recording gone and writes nothing.
+    pub fn forget(&self, id: Uuid) {
+        self.inner.queue.lock().unwrap().compare.retain(|(c, _, _)| *c != id);
+        self.inner.comparing.lock().unwrap().remove(&id);
+        self.inner.wake_waiters();
     }
 }
 
 impl Inner {
+    /// The next piece of work: transcriptions first. `None` once every handle is gone and the
+    /// queue is empty.
+    fn next(&self) -> Option<Work> {
+        let mut q = self.queue.lock().unwrap();
+        loop {
+            if let Some(id) = q.transcribe.pop_front() {
+                return Some(Work::Transcribe(id));
+            }
+            if let Some((id, model_id, language)) = q.compare.pop_front() {
+                return Some(Work::Compare { id, model_id, language });
+            }
+            if q.closed {
+                return None;
+            }
+            q = self.queue_ready.wait(q).unwrap();
+        }
+    }
+
     /// Do one piece of work, then wake anyone waiting on a recording.
     fn handle(&self, work: Work) {
         match work {
@@ -262,20 +352,33 @@ impl Inner {
                 }
             }
             Work::Compare { id, model_id, language } => {
-                let alt = self.compare_one(id, &model_id, language);
-                if let Err(e) = self.store.write_alternate(id, &alt) {
-                    tracing::warn!(%id, model = %model_id, error = %e, "compare: could not save the alternate");
-                }
-                let mut pending = self.comparing.lock().unwrap();
-                if let Some(list) = pending.get_mut(&id) {
-                    list.retain(|m| m != &model_id);
-                    if list.is_empty() {
-                        pending.remove(&id);
+                // Deleted while this waited: nothing to compare, and writing would re-create the
+                // recording's folder with its transcript in it (review 2026-09-24).
+                if self.store.get_meta(id).is_some() {
+                    let alt = self.compare_one(id, &model_id, language);
+                    if let Err(e) = self.store.write_alternate(id, &alt) {
+                        tracing::warn!(%id, model = %model_id, error = %e, "compare: could not save the alternate");
                     }
+                } else {
+                    tracing::info!(%id, model = %model_id, "compare: the recording was deleted; skipped");
                 }
+                self.compare_done(id, &model_id);
             }
         }
         self.wake_waiters();
+    }
+
+    /// One queued comparison of `id` by `model_id` is over (done, failed or crashed).
+    fn compare_done(&self, id: Uuid, model_id: &str) {
+        let mut pending = self.comparing.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(list) = pending.get_mut(&id) {
+            if let Some(i) = list.iter().position(|m| m == model_id) {
+                list.remove(i);
+            }
+            if list.is_empty() {
+                pending.remove(&id);
+            }
+        }
     }
 
     fn wake_waiters(&self) {
@@ -368,7 +471,8 @@ impl Inner {
         let transcribe_ms = started.elapsed().as_millis() as i64;
         raw.engine.model_id = Some(model_id.clone());
         let own = raw.language_probe.take();
-        raw.language_probe = self.language_check(id, &model_id, own, &audio_path, &opts);
+        let checked = self.language_check(id, &model_id, own, &audio_path, &opts);
+        raw.language_probe = checked.as_ref().ok().cloned().flatten();
 
         // --- Post-process: audio-derived silence signal + review flags ---
         self.set_state(id, JobState::PostProcessing);
@@ -397,11 +501,28 @@ impl Inner {
             });
         }
 
-        // The resident reported what language it heard: if that is clearly not this recording's, say
-        // so first in the queue — the text may be a translation, not a transcript (S5).
-        if let Some(f) = crate::transcript::flags::wrong_language_flag(language, raw.language_probe.as_ref()) {
-            tracing::warn!(%id, %language, note = %f.note, "job: the audio sounds like another language");
-            flags.insert(0, f);
+        // The judge reported what language it heard: if that is clearly not this recording's, say
+        // so first in the queue — the text may be a translation, not a transcript (S5). If it could
+        // not be asked, say THAT: a missing flag must not look like a passed check.
+        match &checked {
+            Ok(_) => {
+                if let Some(f) = crate::transcript::flags::wrong_language_flag(language, raw.language_probe.as_ref()) {
+                    tracing::warn!(%id, %language, note = %f.note, "job: the audio sounds like another language");
+                    flags.insert(0, f);
+                }
+            }
+            Err(why) => flags.insert(
+                0,
+                ReviewFlag {
+                    kind: FlagKind::LanguageUnchecked,
+                    segment_index: None,
+                    char_start: 0,
+                    char_end: 0,
+                    snippet: String::new(),
+                    note: format!("the language was not checked: {why} — a wrong EN/NO/NN toggle would not be caught on this recording"),
+                    replacement: None,
+                },
+            ),
         }
 
         self.store.write_raw(id, &raw)?;
@@ -429,20 +550,34 @@ impl Inner {
         own: Option<LanguageProbe>,
         audio: &Path,
         opts: &TranscribeOpts,
-    ) -> Option<LanguageProbe> {
+    ) -> Result<Option<LanguageProbe>, String> {
         let judge = self.engines.for_language(Lang::En);
         let judge_id = judge.id.clone();
+        // No check by design: a per-run judge cannot identify a language, or the check is off.
+        if !judge.engine.can_identify_language() {
+            return Ok(None);
+        }
+        let stamp = |p: LanguageProbe| Some(LanguageProbe { model_id: Some(judge_id.clone()), ..p });
         if judge_id == model_id {
-            if own.is_none() {
-                tracing::info!(%id, judge = %judge_id, "job: language not checked — the model gave no language table (per-run engine, or the check is off)");
-            }
-            return own.map(|p| LanguageProbe { model_id: Some(judge_id), ..p });
+            return match own {
+                Some(p) => Ok(stamp(p)),
+                None => Err(format!("{judge_id} gave no language table")),
+            };
         }
         match judge.engine.identify_language(audio, opts) {
-            Ok(p) => Some(LanguageProbe { model_id: Some(judge_id), ..p }),
-            Err(e) => {
-                tracing::info!(%id, judge = %judge_id, reason = %e, "job: language not checked");
-                None
+            Ok(p) => Ok(stamp(p)),
+            Err(first) => {
+                // Usually the judge was idle-stopped. It is the model serving English (on the fast
+                // disk): load it and ask again, rather than leave the recording unchecked (review
+                // 2026-09-24 — every NO recording after a break went unchecked, silently).
+                tracing::info!(%id, judge = %judge_id, reason = %first, "job: loading the judge to check the language");
+                match judge.engine.warm_up().and_then(|_| judge.engine.identify_language(audio, opts)) {
+                    Ok(p) => Ok(stamp(p)),
+                    Err(e) => {
+                        tracing::warn!(%id, judge = %judge_id, reason = %e, "job: language not checked");
+                        Err(format!("{judge_id} could not check it ({e})"))
+                    }
+                }
             }
         }
     }
@@ -455,7 +590,11 @@ impl Inner {
                 .get(model_id)
                 .ok_or_else(|| anyhow::anyhow!("unknown model {model_id}"))?;
             // A scratch work dir per model: the CLI writes its JSON and run log there, and RAW's own
-            // run log in the recording dir must not be overwritten by a comparison run.
+            // run log in the recording dir must not be overwritten by a comparison run. Never
+            // created for a recording deleted in the meantime.
+            if !self.store.dir(id).is_dir() {
+                anyhow::bail!("the recording was deleted");
+            }
             let work = self.store.dir(id).join("alt").join(format!("work-{model_id}"));
             std::fs::create_dir_all(&work)?;
             let mut opts = self.opts_for(id, language);

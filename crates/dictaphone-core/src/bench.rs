@@ -56,6 +56,15 @@ pub fn normalize(text: &str, lang: Lang) -> Vec<String> {
     for w in text.split_whitespace() {
         for part in w.split('-') {
             let c = core(part);
+            // The accent only stresses the article ("for én bruker"): a model writing plain "en"
+            // wrote the same word — not a number miss (review 2026-09-24: 40 % number errors on a
+            // perfect transcript of the shipped Norwegian corpus).
+            let c = match c.as_str() {
+                "én" => "en".to_string(),
+                "éin" => "ein".to_string(),
+                "éi" => "ei".to_string(),
+                _ => c,
+            };
             if !c.is_empty() {
                 toks.push(c);
             }
@@ -161,7 +170,7 @@ fn num_token(w: &str, lang: Lang) -> Option<Num> {
 }
 
 /// Parse the longest number phrase at the start of `toks`: its value and how many tokens it used.
-fn parse_number(toks: &[String], lang: Lang) -> Option<(u64, usize)> {
+fn parse_number(toks: &[String], lang: Lang, in_range: bool) -> Option<(u64, usize)> {
     #[derive(PartialEq)]
     enum Last {
         None,
@@ -220,8 +229,9 @@ fn parse_number(toks: &[String], lang: Lang) -> Option<(u64, usize)> {
                         continue;
                     }
                 }
-                // Old counting "fem og tjue" = 25: a unit, "og", a round ten.
-                if norwegian && last == Last::Small && w == "og" && (1..=9).contains(&(current % 100)) {
+                // Old counting "fem og tjue" = 25: a unit, "og", a round ten — but not in a range,
+                // where "mellom fem og tjue" means between 5 and 20 (review 2026-09-24).
+                if norwegian && !in_range && last == Last::Small && w == "og" && (1..=9).contains(&(current % 100)) {
                     if let Some(t) = toks.get(i + 1).and_then(|n| no_tens(n)) {
                         current += t;
                         i += 2;
@@ -240,7 +250,8 @@ fn numbers_to_digits(toks: &[String], lang: Lang) -> Vec<String> {
     let mut out = Vec::with_capacity(toks.len());
     let mut i = 0;
     while i < toks.len() {
-        match parse_number(&toks[i..], lang) {
+        let in_range = i > 0 && matches!(toks[i - 1].as_str(), "mellom" | "fra" | "between" | "from");
+        match parse_number(&toks[i..], lang, in_range) {
             Some((value, used)) => {
                 out.push(value.to_string());
                 i += used;
@@ -750,6 +761,21 @@ mod tests {
         assert_eq!(n("eitt hundre og tjueto", Lang::Nn), v(&["122"]));
         assert_eq!(n("to tusen og tjuefem", Lang::No), v(&["2025"]));
         assert_eq!(n("en bil", Lang::No), v(&["en", "bil"]), "an article alone stays a word");
+    }
+
+    /// Review 2026-09-24: a stressed article ("én bruker") against a model's plain "en bruker"
+    /// scored as a number miss; and "mellom fem og tjue" (between 5 and 20) became 25.
+    #[test]
+    fn a_stressed_article_is_the_same_word_and_a_range_is_not_old_counting() {
+        assert_eq!(n("SQLite holder for én bruker.", Lang::No), n("SQLite holder for en bruker.", Lang::No));
+        assert_eq!(n("éin brukar", Lang::Nn), v(&["ein", "brukar"]));
+        assert_eq!(n("mellom fem og tjue servere", Lang::No), v(&["mellom", "5", "og", "20", "servere"]));
+        assert_eq!(n("fra fem og tjue", Lang::No), v(&["fra", "5", "og", "20"]));
+        assert_eq!(n("ca. fem og tjue servere", Lang::No), v(&["ca", "25", "servere"]), "old counting outside a range still counts");
+        let g: Vec<String> = Vec::new();
+        let perfect = score("x", "SQLite holder for én bruker.", "SQLite holder for en bruker.", Lang::No, &g, 0.0);
+        assert_eq!(perfect.wer, 0.0);
+        assert!(matches!(perfect.number_err, None | Some((0, _))), "{:?}", perfect.number_err);
     }
 
     /// SI-10: a model that writes digits is not penalized against a spelled-out reference, and

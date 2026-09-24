@@ -380,3 +380,52 @@ The check keeps the table: the flag's rule adds up the Scandinavian family's pro
 top language alone would flag an uncertain mixed recording. The pass that NB no longer runs pays
 for about half the check. On the GPU an encoder pass takes a fraction of a second; measuring it
 needs the owner's go.
+
+### Adversarial review (2026-09-24, after S4b)
+
+Eight agents, read-only on the repo and off the GPU: four reviewers (resident engine; job runner,
+facade and HTTP; language semantics; tests, docs and the page), each followed by a skeptic told to
+refute every finding. Most findings were reproduced live, on scratch copies with fake servers.
+
+| Dimension | Confirmed | Plausible | Refuted |
+|---|---|---|---|
+| Resident engine | 6 | 1 | 0 |
+| Runner, facade, HTTP | 7 | 3 | 0 |
+| Language semantics | 6 | 2 | 0 |
+| Tests, docs, page | 9 | 0 | 0 |
+
+What was wrong, and what changed (every fix has a row, and every row a mutant that fails it):
+
+- **The page** lost unsaved edits while a comparison ran (it redrew the review every 1.5 s),
+  ignored the server's default language, averaged confidence two different ways, and saved a
+  pending edit into whichever recording was open when the timer fired. Now only the Models tab
+  refreshes during a comparison, unsaved editor text and the chosen "Send from" survive a redraw,
+  pending edits are saved to their own recording before switching or re-transcribing.
+- **Resident servers**: the idle reaper killed servers in the middle of long requests; two starts
+  at once both passed the GPU guard; a model could not be unloaded while it loaded; a dead server
+  showed as ready; the per-run CLI was not bound to the app's lifetime; nvidia-smi had no timeout.
+  Now requests hold a lease, starts reserve their estimate in a shared budget, the load has a pid
+  and can be cancelled (a request waiting on it fails with the reason instead of restarting it),
+  the status notices a death, and the CLI dies with the app.
+- **The language check** went silent once the English model was idle-stopped. Now the judge is
+  loaded for the check when needed, and a check that still cannot run puts **language not
+  checked** on the recording. The whole probability table is kept, so a language family adds up.
+- **The runner and facade**: an autosave racing a re-transcribe could undo it, carry the old
+  Verbatim into the new transcript or orphan a learned correction; a comparison of a deleted
+  recording re-created its folder; a dictation waited behind every queued comparison (an L2
+  regression); a repeated model id, `Duration::MAX` and a cancel during start misbehaved; a failed
+  archive withdrew the memory first and answered 409. Now one edit lock serialises every change to a
+  finished recording, edits need a transcribed recording, deletes drop queued comparisons,
+  transcriptions go before comparisons, and a failed archive puts everything back and answers 500.
+- **Silence (S1b)**: a short sentence in a long take was "near-silent" and never transcribed, and in
+  sparse takes the pauses scored as speech. Now near-silence counts audible frames, and the speech
+  level of a sparse take is taken over the frames above its noise floor; dense takes keep the S1b
+  calibration exactly.
+- **Language and memory**: compound numbers (tjuefem, twenty-five) were never flagged; corrections
+  learned next to punctuation could not be applied; the bench scored "én" against "en" and the range
+  "mellom fem og tjue" wrongly.
+- **Tests**: two rows could not fail (the failed-start retry, the Engines panel's JSON); both were
+  rewritten and now fail their mutants.
+
+Registered, not fixed: REGISTER 23 (load progress in MB), 26 (a take lost when its WAV cannot be
+written), 27 (clock times in the bench).

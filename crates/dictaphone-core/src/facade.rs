@@ -35,7 +35,7 @@ use crate::config::{Config, EngineConfig};
 use crate::engine::registry::{Engines, ModelStatus};
 use crate::engine::TranscribeOpts;
 use crate::handoff;
-use crate::jobs::manager::{JobManager, Waited};
+use crate::jobs::manager::{JobError, JobManager, Waited};
 use crate::jobs::state::JobState;
 use crate::memory::MemoryStore;
 use crate::transcript::lang::Lang;
@@ -160,7 +160,9 @@ impl From<Alternate> for AlternateView {
 /// cannot both pass the "is anything recording?" check (a TOCTOU that once orphaned a recorder).
 enum CaptureSlot {
     Idle,
-    Starting,
+    /// The device is being opened. `cancelled`: a cancel arrived meanwhile — the start gives the
+    /// microphone back as soon as it has it, instead of recording anyway.
+    Starting { cancelled: bool },
     Recording(CaptureSession),
 }
 
@@ -177,8 +179,11 @@ pub struct Dictaphone {
     memory: Arc<MemoryStore>,
     jobs: JobManager,
     capture: Mutex<CaptureSlot>,
-    /// Serializes Verbatim saves' memory reconciliation (the page autosaves).
-    learn_lock: Mutex<()>,
+    /// Serializes every change to a finished recording — Verbatim/Editorial saves (and what they
+    /// teach the memory), approve, retry, compare, re-transcribe, deletes — so two of them can never
+    /// interleave their read-modify-write of `meta.json` (review 2026-09-24: an autosave landing
+    /// just after a re-transcribe undid it).
+    edit_lock: Mutex<()>,
     /// What a recording in the default language runs with (the status badge).
     engine_info: EngineInfo,
 }
@@ -229,7 +234,7 @@ impl Dictaphone {
             memory,
             jobs,
             capture: Mutex::new(CaptureSlot::Idle),
-            learn_lock: Mutex::new(()),
+            edit_lock: Mutex::new(()),
             engine_info,
         })
     }
@@ -294,7 +299,7 @@ impl Dictaphone {
         {
             let mut slot = self.capture.lock().unwrap();
             match *slot {
-                CaptureSlot::Idle => *slot = CaptureSlot::Starting,
+                CaptureSlot::Idle => *slot = CaptureSlot::Starting { cancelled: false },
                 _ => return Err(conflict("a recording is already in progress")),
             }
         }
@@ -313,7 +318,18 @@ impl Dictaphone {
         match started {
             Ok((recorder, id)) => {
                 let info = recorder.info().clone();
-                *self.capture.lock().unwrap() = CaptureSlot::Recording(CaptureSession { id, recorder });
+                let mut slot = self.capture.lock().unwrap();
+                if matches!(*slot, CaptureSlot::Starting { cancelled: true }) {
+                    // Cancelled while the device opened: give the microphone back, keep nothing.
+                    *slot = CaptureSlot::Idle;
+                    drop(slot);
+                    let _ = recorder.stop();
+                    let _ = self.store.delete_recording(id);
+                    tracing::info!(%id, "record: cancelled while the device was opening");
+                    return Err(conflict("the recording was cancelled while the microphone was opening"));
+                }
+                *slot = CaptureSlot::Recording(CaptureSession { id, recorder });
+                drop(slot);
                 Ok(Started {
                     id,
                     device_name: info.device_name,
@@ -354,8 +370,8 @@ impl Dictaphone {
             let mut slot = self.capture.lock().unwrap();
             match std::mem::replace(&mut *slot, CaptureSlot::Idle) {
                 CaptureSlot::Recording(s) => s,
-                CaptureSlot::Starting => {
-                    *slot = CaptureSlot::Starting;
+                CaptureSlot::Starting { cancelled } => {
+                    *slot = CaptureSlot::Starting { cancelled };
                     return Err(conflict("recording is still starting"));
                 }
                 CaptureSlot::Idle => return Err(conflict("no recording in progress")),
@@ -364,7 +380,16 @@ impl Dictaphone {
         let id = session.id;
         let captured = session.recorder.stop();
         let samples = wav::to_canonical(&captured.interleaved, captured.info.channels, captured.info.sample_rate);
-        wav::write_wav_pcm16(&self.store.audio_path(id), &samples)?;
+        if let Err(e) = wav::write_wav_pcm16(&self.store.audio_path(id), &samples) {
+            // Not a "recording" ghost until the next start: say what happened (the take itself is
+            // lost — REGISTER 26).
+            if let Some(mut meta) = self.store.get_meta(id) {
+                meta.state = JobState::Failed;
+                meta.failure_reason = Some(format!("the audio could not be saved: {e:#}"));
+                let _ = self.store.save_meta(&meta);
+            }
+            return Err(e.into());
+        }
         if let Some(mut meta) = self.store.get_meta(id) {
             meta.state = JobState::Recorded;
             self.store.save_meta(&meta)?;
@@ -379,9 +404,10 @@ impl Dictaphone {
             let mut slot = self.capture.lock().unwrap();
             match std::mem::replace(&mut *slot, CaptureSlot::Idle) {
                 CaptureSlot::Recording(s) => Some(s),
-                // Leave a still-starting reservation intact; it resolves itself.
-                CaptureSlot::Starting => {
-                    *slot = CaptureSlot::Starting;
+                // The device is still opening: mark it, and the start gives the microphone back as
+                // soon as it has it (it used to record anyway — review 2026-09-24).
+                CaptureSlot::Starting { .. } => {
+                    *slot = CaptureSlot::Starting { cancelled: true };
                     None
                 }
                 CaptureSlot::Idle => None,
@@ -455,10 +481,11 @@ impl Dictaphone {
     /// Save the Verbatim layer and reconcile what it teaches the voice memory (once per recording,
     /// however often it is saved — the raw → verbatim differences).
     pub fn save_verbatim(&self, id: Uuid, text: String) -> Result<()> {
-        // One learning step at a time: the page autosaves, and two overlapping saves of the same
-        // recording must not both reconcile against the same "previously taught" list.
-        let _learning = self.learn_lock.lock().unwrap();
+        // One edit at a time: the page autosaves, and two overlapping saves (or a save and a
+        // re-transcribe) must not both reconcile against the same "previously taught" list.
+        let _edit = self.edit_lock.lock().unwrap();
         let mut meta = self.store.get_meta(id).ok_or(DictaphoneError::NotFound)?;
+        refuse_unless_transcribed(&meta, "edited")?;
         self.store.write_verbatim(id, &VerbatimRevision { text: text.clone(), updated_at: Utc::now() })?;
         meta.has_verbatim = true;
         if let Ok(Some(raw)) = self.store.read_raw(id) {
@@ -472,7 +499,9 @@ impl Dictaphone {
     }
 
     pub fn save_editorial(&self, id: Uuid, text: String) -> Result<()> {
+        let _edit = self.edit_lock.lock().unwrap();
         let mut meta = self.store.get_meta(id).ok_or(DictaphoneError::NotFound)?;
+        refuse_unless_transcribed(&meta, "edited")?;
         self.store.write_editorial(id, &EditorialRevision { text, updated_at: Utc::now() })?;
         meta.has_editorial = true;
         self.store.save_meta(&meta)?;
@@ -483,13 +512,9 @@ impl Dictaphone {
     /// copied to it. This is the only way text leaves the tool. Only a transcribed recording can be
     /// approved (again, once approved) — the page's rule, now the library's too (REGISTER 4).
     pub fn approve(&self, id: Uuid, text: &str, layer: Layer) -> Result<Approved> {
+        let _edit = self.edit_lock.lock().unwrap();
         let mut meta = self.store.get_meta(id).ok_or(DictaphoneError::NotFound)?;
-        if !matches!(meta.state, JobState::ReadyForReview | JobState::Approved) {
-            return Err(conflict(format!(
-                "only a transcribed recording can be approved; this one is {}",
-                serde_json::to_value(meta.state).ok().and_then(|v| v.as_str().map(|s| s.replace('_', " "))).unwrap_or_default()
-            )));
-        }
+        refuse_unless_transcribed(&meta, "approved")?;
         let (approval, copied) = handoff::write_and_copy(&self.config, id, text, layer)?;
         meta.approval = Some(approval.clone());
         meta.state = JobState::Approved;
@@ -499,6 +524,7 @@ impl Dictaphone {
 
     /// Transcribe a failed recording again.
     pub fn retry(&self, id: Uuid) -> Result<()> {
+        let _edit = self.edit_lock.lock().unwrap();
         let mut meta = self.store.get_meta(id).ok_or(DictaphoneError::NotFound)?;
         if meta.state != JobState::Failed {
             return Err(conflict("recording is not in a failed state"));
@@ -516,6 +542,7 @@ impl Dictaphone {
     /// Transcribe a finished recording with other models, as read-only alternates. `models` names
     /// them; `None` means every model except the one that wrote RAW. Returns the models queued.
     pub fn compare(&self, id: Uuid, models: Option<Vec<String>>) -> Result<Vec<String>> {
+        let _edit = self.edit_lock.lock().unwrap();
         self.store.get_meta(id).ok_or(DictaphoneError::NotFound)?;
         self.jobs.compare(id, models).map_err(DictaphoneError::Conflict)
     }
@@ -523,18 +550,26 @@ impl Dictaphone {
     /// Transcribe a finished recording again in another language (the wrong-language flag's action):
     /// the old transcript moves to its history folder and what it taught the memory is withdrawn.
     pub fn retranscribe(&self, id: Uuid, language: Lang) -> Result<()> {
+        let _edit = self.edit_lock.lock().unwrap();
         self.store.get_meta(id).ok_or(DictaphoneError::NotFound)?;
-        self.jobs.retranscribe(id, language).map_err(DictaphoneError::Conflict)
+        self.jobs.retranscribe(id, language).map_err(|e| match e {
+            JobError::Refused(why) => DictaphoneError::Conflict(why),
+            JobError::Failed(e) => DictaphoneError::Internal(e),
+        })
     }
 
     pub fn delete_audio(&self, id: Uuid) -> Result<()> {
+        let _edit = self.edit_lock.lock().unwrap();
         self.store.get_meta(id).ok_or(DictaphoneError::NotFound)?;
         self.store.delete_audio(id)?;
         Ok(())
     }
 
+    /// Delete a recording and everything of it — including comparisons still queued for it.
     pub fn delete_recording(&self, id: Uuid) -> Result<()> {
+        let _edit = self.edit_lock.lock().unwrap();
         self.store.delete_recording(id)?;
+        self.jobs.forget(id);
         Ok(())
     }
 
@@ -571,6 +606,20 @@ impl Dictaphone {
     pub fn structure(&self, text: &str) -> Option<StructuredText> {
         structure_text(text, &self.memory.list_markers())
     }
+}
+
+/// Edits and approvals need a transcript: refused while the recording is still being processed —
+/// an edit landing then would attach the previous transcript's text to the next one (review
+/// 2026-09-24) — or failed.
+fn refuse_unless_transcribed(meta: &RecordingMeta, what: &str) -> Result<()> {
+    if matches!(meta.state, JobState::ReadyForReview | JobState::Approved) {
+        return Ok(());
+    }
+    let state = serde_json::to_value(meta.state)
+        .ok()
+        .and_then(|v| v.as_str().map(|s| s.replace('_', " ")))
+        .unwrap_or_default();
+    Err(conflict(format!("only a transcribed recording can be {what}; this one is {state}")))
 }
 
 /// Earlier builds kept the memory per profile at `<data>/memory.json`. If the shared file does not
@@ -625,5 +674,111 @@ mod tests {
         assert!(!d.approve(id, "first", Layer::Verbatim).unwrap().copied, "the test config never copies");
         assert_eq!(d.store.get_meta(id).unwrap().state, JobState::Approved);
         d.approve(id, "second", Layer::Editorial).expect("an approved recording can be approved again");
+    }
+
+    fn dictaphone_on(dir: &std::path::Path, engines: Arc<Engines>) -> Dictaphone {
+        Dictaphone::with_engines(crate::skeleton::test_config(dir.to_path_buf()), engines).unwrap()
+    }
+
+    /// A transcribed recording: imported (a short tone) and waited for.
+    fn transcribed(d: &Dictaphone, language: Lang) -> Uuid {
+        let dir = tempfile::tempdir().unwrap();
+        let wav = dir.path().join("clip.wav");
+        let tone: Vec<f32> = (0..16_000 * 2).map(|i| 0.2 * (i as f32 * 0.07).sin()).collect();
+        wav::write_wav_pcm16(&wav, &tone).unwrap();
+        let id = d.import(std::fs::read(&wav).unwrap(), Some("wav"), Some("clip.wav"), Some(language)).unwrap();
+        let meta = d.wait_ready(id, Duration::from_secs(15)).unwrap();
+        assert_eq!(meta.state, JobState::ReadyForReview);
+        id
+    }
+
+    /// Review 2026-09-24: a Verbatim autosave landing while a recording was being (re-)transcribed
+    /// was accepted, and attached the previous transcript's text to the next one.
+    #[test]
+    fn edits_are_refused_while_a_recording_is_being_transcribed() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dictaphone(dir.path());
+        for state in [JobState::Recorded, JobState::Transcribing, JobState::Failed] {
+            let id = recording_in(&d, state);
+            for result in [d.save_verbatim(id, "late edit".into()), d.save_editorial(id, "late edit".into())] {
+                match result {
+                    Err(DictaphoneError::Conflict(m)) => assert!(m.contains("only a transcribed recording can be edited"), "{m}"),
+                    other => panic!("{state:?}: expected a refusal, got {other:?}"),
+                }
+            }
+            assert!(d.store.read_verbatim(id).unwrap().is_none() && d.store.read_editorial(id).unwrap().is_none());
+        }
+    }
+
+    /// An autosave racing a re-transcribe must never undo it, carry the old Verbatim into the new
+    /// transcript, or leave a learned correction nobody owns (review 2026-09-24 measured all three,
+    /// up to 7 in 15 trials). Stress row: every interleaving must end in one of the two legal states.
+    #[test]
+    fn a_save_racing_a_retranscribe_never_corrupts_the_recording_or_the_memory() {
+        let dir = tempfile::tempdir().unwrap();
+        let engines = Arc::new(Engines::single("fake", None, Arc::new(FakeTranscriber::default())));
+        let d = Arc::new(dictaphone_on(dir.path(), engines));
+        for round in 0..25 {
+            let id = transcribed(&d, Lang::No);
+            let raw = d.store.read_raw(id).unwrap().unwrap().text();
+            let edited = raw.replace("arbeidere", &format!("servere{round}"));
+            let saver = { let d = d.clone(); let t = edited.clone(); std::thread::spawn(move || d.save_verbatim(id, t)) };
+            let retr = { let d = d.clone(); std::thread::spawn(move || d.retranscribe(id, Lang::En)) };
+            let saved = saver.join().unwrap();
+            retr.join().unwrap().expect("the re-transcribe itself is never refused here");
+            let meta = d.wait_ready(id, Duration::from_secs(15)).unwrap();
+            assert_eq!(meta.language, Lang::En, "round {round}: the re-transcribe was undone");
+            assert!(d.store.read_verbatim(id).unwrap().is_none(), "round {round}: the old Verbatim was carried into the new transcript");
+            assert!(meta.learned.is_empty(), "round {round}: {:?}", meta.learned);
+            let orphan = d.memory().list_corrections().into_iter().any(|c| c.corrected == format!("servere{round}"));
+            assert!(!orphan, "round {round}: a correction was left in the memory with no recording owning it (save: {saved:?})");
+        }
+    }
+
+    /// Review 2026-09-24: deleting a recording while its comparison was queued or running re-created
+    /// its folder, with the transcript text in it, invisible to the app.
+    #[test]
+    fn deleting_a_recording_while_its_comparison_runs_leaves_nothing_behind() {
+        let dir = tempfile::tempdir().unwrap();
+        let (engines, log) = crate::skeleton::ordered_models(300);
+        let d = dictaphone_on(dir.path(), engines);
+        let x = transcribed(&d, Lang::En);
+        assert_eq!(d.compare(x, None).unwrap(), vec!["b", "c"]);
+        std::thread::sleep(Duration::from_millis(80)); // b is running, c is queued
+        d.delete_recording(x).unwrap();
+        // A later dictation goes after the running comparison: once it is ready, b has finished.
+        let y = transcribed(&d, Lang::En);
+        assert!(d.store.get_meta(y).is_some());
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(!d.store.dir(x).exists(), "the deleted recording's folder was re-created");
+        assert!(!log.lock().unwrap().contains(&"c".to_string()), "the queued comparison still ran: {:?}", log.lock().unwrap());
+        assert!(d.jobs.comparing(x).is_empty());
+    }
+
+    /// Review 2026-09-24: a re-transcribe whose archive failed withdrew the recording's corrections
+    /// first and answered 409; the transcript could be left half in history. Now a failed archive
+    /// is put back whole, the memory is untouched, and the error is an internal one (500).
+    #[cfg(windows)]
+    #[test]
+    fn a_failed_archive_leaves_the_transcript_and_the_memory_as_they_were() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let d = dictaphone(dir.path());
+        let id = transcribed(&d, Lang::No);
+        let raw = d.store.read_raw(id).unwrap().unwrap().text();
+        d.save_verbatim(id, raw.replace("arbeidere", "servere")).unwrap();
+        assert_eq!(d.memory().list_corrections().len(), 1);
+        // Hold verbatim.json open without sharing: raw.json moves into history, verbatim.json cannot.
+        let held = std::fs::OpenOptions::new().read(true).share_mode(0).open(d.store.dir(id).join("verbatim.json")).unwrap();
+        match d.retranscribe(id, Lang::En) {
+            Err(DictaphoneError::Internal(e)) => assert!(format!("{e:#}").contains("could not archive"), "{e:#}"),
+            other => panic!("expected an internal error, got {other:?}"),
+        }
+        drop(held);
+        assert!(d.store.dir(id).join("raw.json").exists(), "raw.json was left in history");
+        assert!(!d.store.dir(id).join("history").exists() || std::fs::read_dir(d.store.dir(id).join("history")).unwrap().next().is_none());
+        assert_eq!(d.memory().list_corrections().len(), 1, "the memory was withdrawn although nothing was archived");
+        let meta = d.store.get_meta(id).unwrap();
+        assert_eq!((meta.language, meta.state, meta.learned.len()), (Lang::No, JobState::ReadyForReview, 1));
     }
 }

@@ -70,7 +70,8 @@ pub struct LanguageProbe {
     /// Whisper's code for the most likely spoken language (`en`, `no`, `nn`, `da`, `sv`, …).
     pub detected: String,
     pub probability: f32,
-    /// The most likely languages with their probabilities, highest first (at most five).
+    /// The languages with their probabilities, highest first — every one at 0.1 % or more, so a
+    /// language family can be added up.
     pub top: Vec<(String, f32)>,
     /// The model that identified the language (absent in transcripts from before S5b).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -200,6 +201,9 @@ pub enum FlagKind {
     /// The audio sounds like another language than the one it was transcribed in (the toggle was
     /// probably wrong) — `replacement` holds the suggested language code.
     WrongLanguage,
+    /// The language could not be checked (the model that judges it could not be loaded or asked):
+    /// a missing wrong-language flag here means nothing — say so instead of looking checked.
+    LanguageUnchecked,
 }
 
 /// The central persisted record for one recording (`meta.json`). Ties together capture facts, job

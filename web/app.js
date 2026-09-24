@@ -88,7 +88,9 @@ function savedLanguage() {
 function setLanguage(code, announce) {
   if (!state.languages.some((l) => l.code === code)) return;
   state.language = code;
-  try { localStorage.setItem(LANG_KEY, code); } catch (_) {}
+  // Only a choice the owner makes (toggle, key L) is remembered. Until then the server's default
+  // (DICTAPHONE_LANG / --lang) applies — startup must not persist its own fallback over it.
+  if (announce) { try { localStorage.setItem(LANG_KEY, code); } catch (_) {} }
   document.querySelectorAll("#lang-toggle button").forEach((b) => {
     const on = b.dataset.lang === code;
     b.classList.toggle("active", on);
@@ -321,15 +323,39 @@ async function refreshList() {
   });
 
   // keep an open, still-processing recording fresh
-  if (state.currentId && state.currentDetail &&
-      (PROCESSING.includes(state.currentDetail.meta.state) || (state.currentDetail.compare_pending || []).length)) {
-    openRecording(state.currentId, true);
+  if (state.currentId && state.currentDetail) {
+    if (PROCESSING.includes(state.currentDetail.meta.state)) openRecording(state.currentId, true);
+    else if ((state.currentDetail.compare_pending || []).length) refreshCompare(state.currentId);
+  }
+}
+
+// While only a comparison runs, refresh just the Models tab. Re-rendering the whole review would
+// reset the editors and the "Send from" choice under the owner's typing.
+async function refreshCompare(id) {
+  try {
+    const detail = await api("/api/recordings/" + id);
+    if (state.currentId !== id || !state.currentDetail) return;
+    state.currentDetail.alternates = detail.alternates;
+    state.currentDetail.compare_pending = detail.compare_pending;
+    renderCompare(state.currentDetail);
+  } catch (_) { /* the next poll tries again */ }
+}
+
+// Save what the owner typed before the editors show something else (another recording, or a
+// transcript replaced by re-transcribe): a pending autosave must land on the recording it was for.
+async function flushPendingSaves() {
+  for (const kind of ["verbatim", "editorial"]) {
+    if (!state.saveTimers[kind]) continue;
+    clearTimeout(state.saveTimers[kind]);
+    state.saveTimers[kind] = null;
+    if (state.dirty[kind]) await saveRevision(kind);
   }
 }
 
 // ---- review ----------------------------------------------------------------
 
 async function openRecording(id, silent) {
+  if (state.currentId && state.currentId !== id) await flushPendingSaves();
   state.currentId = id;
   try {
     const detail = await api("/api/recordings/" + id);
@@ -385,16 +411,21 @@ function renderReview(d) {
   renderFlags(d);
   renderCompare(d);
 
+  // Re-rendering the SAME recording keeps what the owner has typed but not yet saved, and the
+  // "Send from" layer they picked; a different recording starts clean.
+  const same = state.renderedId === d.meta.id;
+  state.renderedId = d.meta.id;
+  if (!same) {
+    state.dirty = { verbatim: false, editorial: false }; // prefill is not a real edit
+    state.layerChosen = false;
+  }
   const vt = $("verbatim-text");
-  vt.value = d.verbatim != null ? d.verbatim : (d.raw_text || "");
+  if (!state.dirty.verbatim) vt.value = d.verbatim != null ? d.verbatim : (d.raw_text || "");
   const et = $("editorial-text");
-  et.value = d.editorial != null ? d.editorial : (d.verbatim != null ? d.verbatim : (d.raw_text || ""));
+  if (!state.dirty.editorial) et.value = d.editorial != null ? d.editorial : (d.verbatim != null ? d.verbatim : (d.raw_text || ""));
 
   const layer = $("approve-layer");
-  layer.value = d.editorial != null ? "editorial" : (d.verbatim != null ? "verbatim" : "raw");
-
-  // Freshly loaded: neither box has been user-edited yet (prefill is not a real edit).
-  state.dirty = { verbatim: false, editorial: false };
+  if (!state.layerChosen) layer.value = d.editorial != null ? "editorial" : (d.verbatim != null ? "verbatim" : "raw");
 }
 
 function renderRawSegments(d) {
@@ -435,7 +466,7 @@ function renderFlags(d) {
   $("flag-count").textContent = flags.length;
   const ul = $("flag-list");
   ul.innerHTML = "";
-  const order = ["wrong_language", "silence", "correction", "low_confidence", "negation", "number", "date", "glossary_term", "repetition"];
+  const order = ["wrong_language", "language_unchecked", "silence", "correction", "low_confidence", "negation", "number", "date", "glossary_term", "repetition"];
   const groups = {};
   flags.forEach((f) => { (groups[f.kind] = groups[f.kind] || []).push(f); });
   order.filter((k) => groups[k]).forEach((k) => {
@@ -492,10 +523,13 @@ function engineRow(m) {
     if (r.idle_secs != null && r.phase === "ready") bits.push("idle " + Math.round(r.idle_secs / 60) + " min");
     if (r.vram_used_mb != null) bits.push("VRAM ≈" + r.vram_used_mb + " MB (est. " + r.vram_estimate_mb + ")");
     else if (r.vram_estimate_mb != null) bits.push("VRAM est. " + r.vram_estimate_mb + " MB");
+    if (r.phase === "starting" && r.pid != null) bits.unshift("loading · pid " + r.pid);
     if (r.reason) bits.push(r.reason);
     detail = bits.join(" · ");
     if (r.phase === "ready") action = '<button class="btn btn-ghost engine-btn" data-act="unload" data-id="' + esc(m.id) + '">Unload</button>';
-    else if (r.phase !== "starting") action = '<button class="btn btn-ghost engine-btn" data-act="load" data-id="' + esc(m.id) + '">Load</button>';
+    // A load can take minutes (a cold model from a hard disk): it can be cancelled, freeing the card.
+    else if (r.phase === "starting") action = '<button class="btn btn-ghost engine-btn" data-act="unload" data-id="' + esc(m.id) + '">Cancel load</button>';
+    else action = '<button class="btn btn-ghost engine-btn" data-act="load" data-id="' + esc(m.id) + '">Load</button>';
   }
   return '<div class="engine-row phase-' + esc(r ? r.phase : m.kind) + '"><b>' + esc(m.id) + "</b>" +
     '<span class="badge badge-muted">' + esc(serves) + "</span>" +
@@ -510,7 +544,7 @@ function renderEngines() {
     b.onclick = async () => {
       try {
         await api("/api/engines/" + encodeURIComponent(b.dataset.id) + "/" + b.dataset.act, { method: "POST" });
-        toast((b.dataset.act === "load" ? "Loading " : "Unloaded ") + b.dataset.id);
+        toast((b.dataset.act === "load" ? "Loading " : b.textContent === "Cancel load" ? "Cancelled loading " : "Unloaded ") + b.dataset.id);
       } catch (e) { toast(b.dataset.act + " failed: " + e.message); }
       refreshEngines();
     };
@@ -564,8 +598,9 @@ function renderCompare(d) {
     : pending.length ? "Running: " + pending.join(", ") + " …"
     : "";
 
-  const segProbs = (d.segments || []).map((s) => s.avg_prob);
-  const rawConf = segProbs.length ? segProbs.reduce((x, y) => x + y, 0) / segProbs.length : null;
+  // The same measure the server gives each alternate: the mean over every token.
+  const tokProbs = (d.segments || []).flatMap((s) => (s.tokens || []).map((k) => k.prob));
+  const rawConf = tokProbs.length ? tokProbs.reduce((x, y) => x + y, 0) / tokProbs.length : null;
   const cards = [
     '<div class="compare-card primary"><div class="compare-head"><b>' + esc(primary) + "</b>" +
       '<span class="badge badge-muted">Raw</span>' +
@@ -631,7 +666,7 @@ function scheduleSave(kind) {
   clearTimeout(state.saveTimers[kind]);
   const ind = $(kind + "-saved");
   ind.textContent = "editing…";
-  state.saveTimers[kind] = setTimeout(() => saveRevision(kind), 700);
+  state.saveTimers[kind] = setTimeout(() => { state.saveTimers[kind] = null; saveRevision(kind); }, 700);
 }
 
 async function saveRevision(kind) {
@@ -642,7 +677,9 @@ async function saveRevision(kind) {
   try {
     await api("/api/recordings/" + id + "/" + kind, { method: "PUT", body: JSON.stringify({ text }) });
     ind.textContent = "saved ✓";
-    if (state.currentDetail) state.currentDetail[kind] = text;
+    if (state.currentId === id && state.currentDetail) state.currentDetail[kind] = text;
+    // Saved and not edited since: the server's copy is the truth again.
+    if (state.currentId === id && $(kind + "-text").value === text && !state.saveTimers[kind]) state.dirty[kind] = false;
   } catch (e) { ind.textContent = "save failed: " + e.message; }
 }
 
@@ -701,8 +738,12 @@ async function retranscribeAs(code) {
   const id = state.currentId;
   if (!id) return;
   if (!confirm("Transcribe this recording again as " + langLabel(code) + "?\n\nThe current transcript and your edits to it are kept in its history folder, and what they taught the voice memory is withdrawn.")) return;
+  // An edit still waiting for its autosave belongs to the transcript being replaced: save it now,
+  // so it is archived and withdrawn with that transcript instead of landing on the new one.
+  await flushPendingSaves();
   try {
     await api("/api/recordings/" + id + "/retranscribe", { method: "POST", body: JSON.stringify({ language: code }) });
+    state.layerChosen = false; // a new transcript: "Send from" starts from its own default again
     toast("Re-transcribing as " + langLabel(code) + " …");
     await refreshList();
     openRecording(id, true);
@@ -896,13 +937,17 @@ function replaceAll() {
 function applySuggestion(recognized, replacement) {
   switchTab("verbatim");
   const ta = $("verbatim-text");
-  const key = (recognized || "").toLowerCase();
+  // Pairs learned before a fix kept surrounding punctuation ("tokyo," → "Tokio,"): compare and
+  // replace the bare words, and keep the text's own punctuation around them.
+  const bare = (w) => (w || "").replace(/^[.,!?;:"'()]+|[.,!?;:"'()]+$/g, "");
+  const key = bare(recognized).toLowerCase();
+  const repl = bare(replacement);
   let applied = 0;
   ta.value = ta.value
     .split(/(\s+)/)
     .map((p) => {
       const m = p.match(/^([.,!?;:"'()]*)(.*?)([.,!?;:"'()]*)$/);
-      if (m && m[2].toLowerCase() === key) { applied++; return m[1] + replacement + m[3]; }
+      if (m && m[2].toLowerCase() === key) { applied++; return m[1] + repl + m[3]; }
       return p;
     })
     .join("");
@@ -944,6 +989,7 @@ function init() {
     b.onclick = () => setLanguage(b.dataset.lang, true);
   });
   setLanguage(savedLanguage() || "en");
+  $("approve-layer").addEventListener("change", () => { state.layerChosen = true; });
   $("pause-btn").onclick = togglePause;
   $("cancel-btn").onclick = cancelRecording;
   $("import-file").addEventListener("change", (e) => { importFile(e.target.files[0]); e.target.value = ""; });

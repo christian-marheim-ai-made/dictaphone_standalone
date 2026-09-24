@@ -43,10 +43,11 @@ its own recordings; the voice memory is shared (see below).
   serves a language stays loaded, so a short dictation comes back in under a second on the GPU
   instead of reloading ~3 GB every time. They load in the background when the app starts. On the GPU
   a model only loads if the card has room for it **plus a 2 GB reserve** for everything else — if it
-  has not, the recording says so and waits for **Retry**. An idle model unloads itself after 20
-  minutes. The model servers are bound to the app: if the app dies, even killed, they die with it.
-  The **Engines** panel shows which model serves which language, whether it is loaded, and unloads
-  one on request.
+  has not, the recording says so and waits for **Retry**; two models starting at the same moment
+  cannot both squeeze past that check. A model unloads itself after 20 idle minutes — never in the
+  middle of a request. The model servers are bound to the app: if the app dies, even killed, they
+  die with it. The **Engines** panel shows which model serves which language, whether it is loaded
+  (with its pid while it loads), and unloads one — or cancels a load in progress — on request.
 - **Compare models.** The **Models** tab (key `4`) runs the same recording through the other models
   and shows each transcript as a word diff against Raw, with its time and confidence. It is
   read-only: nothing it produces touches your transcript or the voice memory. **Use in Verbatim**
@@ -57,7 +58,9 @@ its own recordings; the voice memory is shared (see below).
   queue — NB-Whisper would otherwise hand you a fluent translation. **Re-transcribe as EN** moves the
   old transcript and your edits to the recording's `history/` folder, withdraws what they taught the
   memory, and transcribes it again in the language it sounded like. The check needs resident
-  servers, and it never loads a model just to check.
+  servers. If the English model was unloaded while idle, it is loaded again for the check; when
+  even that is impossible (no room on the GPU), the recording says **language not checked** rather
+  than looking checked.
 - **Pause/resume** while recording (a pause simply drops out — no silence recorded).
 - **Personal memory**: an editable **glossary** (biases recognition) and **learned corrections** —
   when you fix a mishearing in the Verbatim layer, the tool remembers and *suggests* that correction

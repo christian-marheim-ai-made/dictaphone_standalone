@@ -67,6 +67,13 @@ pub trait Transcriber: Send + Sync {
         anyhow::bail!("this engine cannot identify a language without transcribing (no resident server)")
     }
 
+    /// Whether this engine can judge a language at all (a resident with the check on). When the
+    /// judge can, a check that fails is shown on the recording; when it cannot (per-run engines,
+    /// `DICTAPHONE_LANGUAGE_CHECK=0`) there is no check, by design.
+    fn can_identify_language(&self) -> bool {
+        false
+    }
+
     /// Resident engines report their server's state; per-run engines have none.
     fn resident_status(&self) -> Option<resident::ResidentStatus> {
         None
