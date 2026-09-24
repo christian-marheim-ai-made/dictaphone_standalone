@@ -218,8 +218,8 @@ cargo test -p dictaphone-core trades_fixture_real_engine -- --ignored
 ```
 
 Status 2026-09-24 (RTX 3090 machine, whisper.cpp 1.9.1; every check on the CPU-only engine or on
-fakes, never the GPU): `cargo test --workspace` = 111 unit rows + 1 ignored (the real-engine
-fixture), 12 resident-engine rows against `fake-whisper-server`, 1 HTTP contract test and 1 doc
+fakes, never the GPU): `cargo test --workspace` = 124 unit rows + 1 ignored (the real-engine
+fixture), 17 resident-engine rows against `fake-whisper-server`, 1 HTTP contract test and 1 doc
 example; `cargo clippy --workspace --all-targets` clean.
 
 Layout — a Cargo workspace with two crates:
