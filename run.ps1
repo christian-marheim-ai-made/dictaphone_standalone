@@ -13,8 +13,8 @@
 #
 # Resident servers keep a model loaded so a dictation comes back in about a second instead of
 # reloading a 3 GB model each time. On the GPU a resident only starts if the card has room (it keeps
-# a 2 GB reserve free for everything else), and it stops after 20 idle minutes. The page's
-# "Engines" panel shows them and can unload one. The NB models live on the E: SSD (moved off the D:
+# a 2 GB reserve free for everything else). The models stay loaded until you stop the app (Ctrl+C
+# here) — that is what frees the card. The page's "Engines" panel shows them and can unload one. The NB models live on the E: SSD (moved off the D:
 # hard disk on 2026-09-25, where a cold load took up to 14 minutes); afterwards Windows keeps them cached.
 #
 # Each PROFILE keeps its OWN recordings + approved text, while the VOICE MEMORY (glossary, learned

@@ -17,7 +17,7 @@
 //! | `DICTAPHONE_VAD_MODEL` | Silero VAD model (VAD on when set) |
 //! | `DICTAPHONE_THREADS` | recognition threads (default: all cores but one) |
 //! | `DICTAPHONE_VRAM_RESERVE_MB` | VRAM to leave free for everything else when starting residents (2048) |
-//! | `DICTAPHONE_RESIDENT_IDLE_MINS` | stop a resident after this many idle minutes (20; 0 = never) |
+//! | `DICTAPHONE_RESIDENT_IDLE_MINS` | stop a resident after this many idle minutes (0 = never, the default: the models live as long as the app — owner, 2026-09-25) |
 //! | `DICTAPHONE_RESIDENT_LOAD_TIMEOUT_SECS` | give up a resident whose model has not loaded after this (1800) |
 //! | `DICTAPHONE_RESIDENT_WARM` | load the models that serve a language when the app starts (1; 0 = on first use) |
 //! | `DICTAPHONE_LANGUAGE_CHECK` | ask the model serving English which language a recording is spoken in — the wrong-language flag (1; 0 = off) |
@@ -326,7 +326,7 @@ fn resolve_engine() -> EngineConfig {
         models,
         model_for,
         vram_reserve_mb: env_u64("DICTAPHONE_VRAM_RESERVE_MB", 2_048),
-        resident_idle_secs: env_u64("DICTAPHONE_RESIDENT_IDLE_MINS", 20) * 60,
+        resident_idle_secs: env_u64("DICTAPHONE_RESIDENT_IDLE_MINS", 0) * 60,
         resident_load_timeout_secs: env_u64("DICTAPHONE_RESIDENT_LOAD_TIMEOUT_SECS", 1_800),
         resident_warm: env_u64("DICTAPHONE_RESIDENT_WARM", 1) != 0,
         language_check: env_u64("DICTAPHONE_LANGUAGE_CHECK", 1) != 0,

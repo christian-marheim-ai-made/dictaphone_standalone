@@ -44,8 +44,10 @@ its own recordings; the voice memory is shared (see below).
   instead of reloading ~3 GB every time. They load in the background when the app starts. On the GPU
   a model only loads if the card has room for it **plus a 2 GB reserve** for everything else — if it
   has not, the recording says so and waits for **Retry**; two models starting at the same moment
-  cannot both squeeze past that check. A model unloads itself after 20 idle minutes — never in the
-  middle of a request. The model servers are bound to the app: if the app dies, even killed, they
+  cannot both squeeze past that check. The models stay loaded as long as the app runs: stop the app
+  (or press Unload in the Engines panel) and they come off the card (the owner's ruling of
+  2026-09-25; `DICTAPHONE_RESIDENT_IDLE_MINS` can still set an idle unload, which never fires in the
+  middle of a request). The model servers are bound to the app: if the app dies, even killed, they
   die with it. The **Engines** panel shows which model serves which language, whether it is loaded
   (with its pid while it loads), and unloads one — or cancels a load in progress — on request.
 - **Compare models.** The **Models** tab (key `4`) runs the same recording through the other models
@@ -169,7 +171,7 @@ dictation:
 | `DICTAPHONE_VAD_MODEL` | *(unset → VAD off)* | Path to the Silero VAD GGML model |
 | `DICTAPHONE_THREADS` | all cores but one | Recognition threads |
 | `DICTAPHONE_VRAM_RESERVE_MB` | `2048` | GPU memory a resident must leave free for everything else |
-| `DICTAPHONE_RESIDENT_IDLE_MINS` | `20` | Unload a resident after this many idle minutes (`0` = never) |
+| `DICTAPHONE_RESIDENT_IDLE_MINS` | `0` | Unload a resident after this many idle minutes (`0` = never: the models live as long as the app) |
 | `DICTAPHONE_RESIDENT_LOAD_TIMEOUT_SECS` | `1800` | Give up on a model that has not loaded after this |
 | `DICTAPHONE_RESIDENT_WARM` | `1` | Load the models that serve a language at start (`0` = on first use) |
 | `DICTAPHONE_LANGUAGE_CHECK` | `1` | Let the model serving English judge each recording's language — the wrong-language check |

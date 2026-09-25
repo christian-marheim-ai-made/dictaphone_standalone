@@ -25,6 +25,9 @@ so.
    under the coordinator's lock (I-1h). A restart keeps the list *and* the lifetime the holder asked
    for (I-1i). The machine lock's protocol goes into the contract, including which temp folder
    (I-5). A contract version (I-6).
+4. **The renter is the application, and a turn survives a swap.** An app that embeds the dictaphone
+   (the owner's trading-app flow, §5.3) holds the turn itself and swaps models inside it. Between two
+   models nothing is on the card, and an empty list must keep the turn (I-1a).
 
 ## 0. Why — the owner's words
 
@@ -58,10 +61,10 @@ model) live inside **one rental**. Nothing of it touches the card without one.
 
 | process | binary + model | on the card when | off the card when | MiB (measured after serving) |
 |---|---|---|---|---|
-| EN resident, and the **language judge** | `whisper-server` + `ggml-large-v3.bin` | at app start (`DICTAPHONE_RESIDENT_WARM=1`, the default); otherwise the first English dictation **or the first Norwegian one**, because large-v3 checks every Norwegian recording's language (`DICTAPHONE_LANGUAGE_CHECK=0` turns that off) | idle 20 min (`DICTAPHONE_RESIDENT_IDLE_MINS`), the owner's unload, app exit | 4 234 |
+| EN resident, and the **language judge** | `whisper-server` + `ggml-large-v3.bin` | at app start (`DICTAPHONE_RESIDENT_WARM=1`, the default); otherwise the first English dictation **or the first Norwegian one**, because large-v3 checks every Norwegian recording's language (`DICTAPHONE_LANGUAGE_CHECK=0` turns that off) | the owner's unload, or the app stops (no idle unload: owner, 2026-09-25) | 4 234 |
 | NO/NN resident | `whisper-server` + `nb-whisper-large.bin` | at app start (default); otherwise the first Norwegian dictation | same | 4 233 |
-| compare models | `whisper-server` + `nb-whisper-medium.bin` **and** `whisper-server` + `nb-whisper-large-verbatim.bin` | the owner presses Compare. The page sends `{}`, which means every model except the one that wrote the transcript | same (so each stays 20 min after a Compare) | 2 400 + 4 240 |
-| command model *(new, owner 09-25)* | `llama-server` + a small instruct GGUF | a transcript is sent to be turned into commands | idle timeout, app exit | ≈ 3 600–6 300 (an estimate, §2.1) |
+| compare models | `whisper-server` + `nb-whisper-medium.bin` **and** `whisper-server` + `nb-whisper-large-verbatim.bin` | the owner presses Compare. The page sends `{}`, which means every model except the one that wrote the transcript | same — so they stay until unloaded (D-13) | 2 400 + 4 240 |
+| command model *(new, owner 09-25)* | `llama-server` + a small instruct GGUF | a transcript is sent to be turned into commands | the host's unload, or the app stops | ≈ 3 600–6 300 (an estimate, §2.1) |
 
 - `whisper-server` holds exactly one model, so N models means N processes and N CUDA contexts.
   That makes **up to five processes** in one rental, and the turn has to name them all.
@@ -71,8 +74,9 @@ model) live inside **one rental**. Nothing of it touches the card without one.
 **Not on this list, on purpose:** the per-run `whisper-cli`. Today it is the fallback when a
 resident *fails* (it crashed, or its load timed out). On the GPU build it loads the model onto the
 card with no check at all; `run.ps1 -PerRun` takes the same path for every recording (REGISTER 28).
-Under the rental both run on the CPU engine (D-11), so every process the dictaphone puts on the card
-is a resident that is budgeted and named.
+Under the rental a failed resident fails with its reason and Retry restarts it, and `-PerRun` runs
+on the CPU engine (D-11). So every process the dictaphone puts on the card is a resident that is
+budgeted and named.
 
 ## 2. VRAM — the answer to "what would the total cost be?"
 
@@ -183,7 +187,9 @@ down.
   `processes: [{pid, proof, label}]`. It *replaces* the previous list.
   - A beat with **neither** `process` nor `processes` keeps what is named, as a beat without
     `process` does today. That is why llama.cpp runners need no change.
-  - `processes: []` is how a holder says "nothing on the card".
+  - `processes: []` is how a holder says "nothing on the card" — **and it keeps its turn.** An app
+    that swaps one model for another (the trading-app flow, §5.3) has nothing on the card for a
+    moment, and the card must not change hands in that gap.
   - The single `process` stays accepted as a list of one.
   - Both fields in one body is a 400, with a named reason.
 
@@ -383,14 +389,14 @@ lifetime without asking again. Nothing to ask.
 | D-3 | **One heartbeat thread, and every beat goes through it.** After each spawn and each exit it is poked to beat now, like `coordination.py`'s `beat_now`, so the list is never out of order and never more than one beat stale. The named-process list lives **outside** the engines' state locks, because a stop holds a resident's lock across its kill and wait. A process leaves the list only once it has exited (I-1g). **The beat is tied to liveness:** it goes out only while the reaper, which runs idle unloads and releases on its own thread, has completed a pass recently. The reaper never waits on a load (loads do not hold the lock), so only a real hang stalls it. Then the beats stop, the turn lapses, and the coordinator ends everything on proof. |
 | D-4 | **Proofs.** Each whisper-server is started with `--request-path /load-<id>`, and the adapter calls `/load-<id>/health` and `/load-<id>/inference`, so a stranger on a reissued port answers 404, not a transcript. The llama-server gets `--alias load-<id>` plus a fresh `--api-key` per load, and its `/v1/models` must name the load before the first request (as llm-bootstrap's `runner/llamacpp.py` does). |
 | D-5 | **Loss (409 `reclaimed`).** Stop every resident (the coordinator may have ended them already), cancel loads, and fail in-flight work with a sentence. **Never restart a resident until a new turn is granted.** Today a resident that died is restarted on the next request (`ensure_ready`), and after a reclaim that would put a model back on a card the dictaphone no longer holds. |
-| D-6 | **Release** when the last process has come off (idle unload, the owner's unload, app exit), once the processes have exited within a bound. Today's stop (`child.kill(); child.wait()`) waits without a bound, under the resident's state lock, and gets one. If the bound runs out: **keep the turn and keep naming the process**, because a release would leave it on the card unnamed. The llama-server joins the job object like the whisper servers, so the kernel covers death for all of them and the coordinator covers a hang (I-1h). |
-| D-7 | **Card held by another app:** see §5. The owner's answer decides. |
-| D-8 | **Coordinator configured but unreachable when asking:** no GPU (fail closed). Dictation runs on the CPU, and the page says why. **Unreachable while holding:** keep the turn and keep working (rule 8). |
+| D-6 | **Release** when the app stops (the owner stops the dictaphone, or its host does), once the processes have exited within a bound. Today's stop (`child.kill(); child.wait()`) waits without a bound, under the resident's state lock, and gets one. If the bound runs out: **keep the turn and keep naming the process**, because a release would leave it on the card unnamed. The llama-server joins the job object like the whisper servers, so the kernel covers death for all of them and the coordinator covers a hang (I-1h). |
+| D-7 | **Card held by another app:** push-to-talk refuses at once with a sentence naming the renter, and keeps the audio for Retry. There is no CPU fallback for live use (§5.1, the owner's ruling). |
+| D-8 | **Coordinator configured but unreachable when asking:** no GPU (fail closed). Push-to-talk says why and keeps the audio for Retry; no CPU fallback (§5.1). **Unreachable while holding:** keep the turn and keep working (rule 8). |
 | D-9 | **No coordinator configured:** the machine lock (I-5), taken before the free-VRAM check and held until the last model comes off, at a path the rows can override. "On one machine, every server names the coordinator, or none does." |
 | D-10 | **Ports** from the registry, one per model server, heartbeated, and given back when the server stops. |
-| D-11 | **The GPU is reached only through a resident.** A failed resident falls back to the CPU engine, and `run.ps1 -PerRun` uses the CPU engine (REGISTER 28). Any exit before READY is a failed start, whatever its status (whisper-server exits 0 on a bad argument). |
-| D-12 | **Visible.** The Engines panel shows the rental: "card: ours, turn t-0042-k3x9, since 10:41 — 2 models", "card: rented by writer-app for demo-7b — dictating on the CPU", "coordinator unreachable since 10:44 — keeping our turn". The log gets one line per rental edge: asked, granted, refused (held by X), named, reclaimed, released. |
-| D-13 | **Compare models unload when their comparison ends**, instead of staying the 20 idle minutes. After a Compare, 6 254 MiB of compare models would otherwise push out the command model (§2.2). The price: the next Compare reloads them. Measured from E: 5.8 s for nb-medium and 21.1 s for the verbatim model, with whatever the file cache held. |
+| D-11 | **The GPU is reached only through a resident.** A failed resident no longer falls back to a per-run CLI on the card (REGISTER 28). The job fails with the reason, and Retry restarts the resident; a slow CPU transcript is no use live (§5.1). `run.ps1 -PerRun`, a development mode, uses the CPU engine. Any exit before READY is a failed start, whatever its status (whisper-server exits 0 on a bad argument). |
+| D-12 | **Visible.** The Engines panel shows the rental: "card: ours, turn t-0042-k3x9, since 10:41 — 2 models", "card: rented by writer-app for demo-7b — dictation paused, recordings kept for Retry", "coordinator unreachable since 10:44 — keeping our turn". The log gets one line per rental edge: asked, granted, refused (held by X), named, reclaimed, released. |
+| D-13 | **Compare models unload when their comparison ends**, instead of staying until the app stops. After a Compare, 6 254 MiB of compare models would otherwise push out the command model (§2.2). The price: the next Compare reloads them. Measured from E: 5.8 s for nb-medium and 21.1 s for the verbatim model, with whatever the file cache held. |
 
 **The command model** runs inside the same rental: a `llama-server` started by the dictaphone and
 named on its turn like a whisper-server.
@@ -400,51 +406,112 @@ makes two actors on one card, which rule 6 forbids in normal mode, unless the se
 the dictaphone's turn, and nothing in the contract does that. The choice stays open if the owner
 wants every LLM to go through the llm-bootstrap server.
 
-## 5. What the owner will see, and two decisions
+## 5. The owner's rulings (2026-09-25), and what they change
 
-**Use case:** the owner is coding with a local model that rents the card (about 19–21 GiB) and
-presses push-to-talk to dictate a note.
+### 5.1 Live use only — no slow fallback
 
-- **Today:** the dictaphone does not know about rentals. It reads free VRAM (about 2.5–4.5 GiB), and
-  nb-large does not fit with the reserve. The recording fails with *"no room on the GPU … close something that
-  uses the GPU and press Retry, or run on the CPU"*. If a *smaller* model held the card, the
-  dictaphone would load beside it, against the rental rule.
-- **Proposal A, dictate on the CPU meanwhile:** the recording is transcribed at once on the CPU-only
-  engine. Times for 11 s of speech (MODELS.md; the language check stays on, as by default):
-  - **English ≈ 29 s** (large-v3 with its language table);
-  - **Norwegian ≈ 45 s**: nb-large ≈ 19 s (derived from 32.3 s minus one ≈ 13 s encoder pass), then
-    large-v3's check ≈ 26 s. Skipping the check on the CPU would give ≈ 19 s, but then a wrong toggle
-    is not caught.
+The owner, verbatim: *"All our needs here will really only be live usage. Delay is not really
+acceptable or useful. I see some nuances here, we could to voice to text on GPU then norwegian text
+to english command text on CPU."*
 
-  The page says *"the card is rented by <app> for <model> — transcribed on the CPU"*. Nothing waits
-  and nothing is lost. The GPU is used again for the next dictation once the card is free. For
-  comparison, on the GPU the same dictation comes back in about 0.65 s in English, or about 1.05 s
-  in Norwegian (0.84 s plus the 0.20 s check), measured 2026-09-25.
-- **Proposal B, wait for the card:** the recording stays queued until the card is free. That may be
-  minutes or hours, so a note dictated for right now arrives late.
+- **Speech to text stays on the GPU.** On the CPU the same dictation takes 16–34× as long. Measured
+  2026-09-25 on the same server, with the same arguments and fields:
 
-**Recommended: A.** **Question: while another app rents the card, should push-to-talk transcribe on
-the CPU meanwhile — yes or no?**
+  | clip | GPU | CPU |
+  |---|---|---|
+  | 11 s of English | 0.65 s | 22.0 s |
+  | 11 s of Norwegian | 0.84 s | 14.9 s |
+  | a 71 s clip | 3.3 s | 53.0 s |
+- **When another app rents the card, push-to-talk says so at once:** *"the card is rented by <app>
+  for <model>"*. It keeps the audio, and Retry transcribes it once the card is free. Nothing crawls
+  on the CPU, and nothing queues silently. Today's refusal already fails fast with a sentence; under
+  S9 the sentence names the renter.
+- **The command step (text → command): the owner's split idea.** Three ways to do it, fastest first:
+  1. **A command grammar.** A closed list of commands, each with its Norwegian and English phrasings,
+     matched on the transcript. It takes microseconds, needs no model and is fully testable. The
+     glossary already biases the recogniser towards those words.
+  2. **A small LLM on the GPU**, beside the whisper models inside the same rental. It fits (§2.2:
+     ≈ 11.8–14.4 GiB in all), and answers well under a second (RECALL).
+  3. **The same small LLM on the CPU.** It frees 3.6–6.3 GiB of VRAM, but each command costs seconds
+     (RECALL: ≈ 3–6 s for a 3–4B model at Q4 on this 16-core CPU; unmeasured).
 
-**A second decision, now with numbers.** While the dictaphone holds the card, **no other app can get
-it**, even if the dictaphone uses 8 of 24 GiB. Two settings decide how long it holds:
+  **Recommended:** the grammar first; the GPU LLM only for phrasings the grammar cannot place; the
+  CPU only if the card ever runs short. Which commands exist is the owner's to define when the
+  command step is built (S10).
 
-- **Residents load when the app starts** (`DICTAPHONE_RESIDENT_WARM=1`, the default). Under the
-  rule, that means the dictaphone rents the card the moment it launches.
-- **A resident stays 20 min after its last use.** That figure was chosen before the rental rule, to
-  avoid squatting VRAM. It now means "how long the dictaphone keeps the card after you stop
-  talking".
+### 5.2 The card is held by hand, for as long as the app runs
 
-**Measured 2026-09-25:** a large model reloads in 4.3–12.1 s, or 4.5 s while its file is still in
-the RAM cache. The first dictation after a reload then takes about 1.1 s instead of 0.65 s. So the
-trade is:
+The owner, verbatim: *"Manually controlled, if im done with the dictaphone i stop it and then we stop
+the model with it."*
 
-- **a short hold** (say 5 min) frees the card for other apps soon after you stop talking, and the
-  next dictation after a pause waits 5–12 s for the model;
-- **a long hold** (today's 20 min) keeps every dictation instant, and blocks other apps for 20 min
-  after the last one.
+- The models load when the app starts (`DICTAPHONE_RESIDENT_WARM=1`, unchanged) and stay until the
+  app stops.
+- **There is no idle unload.** `DICTAPHONE_RESIDENT_IDLE_MINS` now defaults to 0, meaning never
+  (changed 2026-09-25). The Engines panel's Unload still frees one model by hand.
+- Under the rental (S9), the turn is asked for when the app starts and released when it stops.
 
-**Recommended:** 5 min, and no load at app start (load at the first push-to-talk).
+### 5.3 The trading app — why the card is locked to one app
+
+The owner, verbatim: *"Generally, we can consider the dictaphone proof-of-concept at this point. Lets
+say we add it to our trading app later, then the trading app is responsible for bringing up the
+dictaphone so i can give my analysis, then it unloads it, loads deep thinking, gives me an answer and
+then automatically and immediately unloads deep thinker, loads up the dictaphone again so it is ready
+for me to give my answer. In this example we can really clearly see why the GPU needs to be locked to
+a app, it would criticallly fail on the app if any app is allowed to interfere with it's GPU usage."*
+
+What it adds to this spec:
+
+1. **The renter is the host application.** Inside the trading app the dictaphone is a component:
+   the trading app holds the turn, and the dictaphone's whisper-servers run under it. So the library
+   needs a second mode beside D-1, where the standalone app rents for itself.
+   - In that mode the host tells the facade "the card is mine; you may load".
+   - The facade reports every process it starts (pid and proof), so the host names them on its own
+     turn.
+   - The facade never asks the coordinator itself.
+2. **The turn survives the swap.** Between unloading whisper and loading the deep thinker, nothing is
+   on the card. If the turn lapsed, or were released, in that gap, another app could take the card,
+   and the trading app would fail exactly as the owner describes. I-1a now says that an empty list
+   keeps the turn.
+3. **Unload means the memory is back.** The facade's unload returns once the servers have exited,
+   within a bound (D-6). Measured: a whisper-server ended on proof was gone in 476 ms, and the card
+   read its baseline half a second after that. The host can then load the deep thinker at once.
+4. **The swap costs seconds.**
+   - A large whisper model reloads in 4.5 s from the RAM cache, or 12.1 s from the E: SSD (measured),
+     and both residents load side by side. So the dictaphone is ready about 5–12 s after the deep
+     thinker comes off.
+   - The deep thinker's own load is the larger share. A 16–18 GB model is about 50 s of disk at E:'s
+     measured 331 MB/s when it is not cached (arithmetic, unmeasured).
+
+The dictaphone is a proof of concept (the owner's word), so §5.3 is design only. Nothing of it is
+built until the trading-app integration starts.
+
+### 5.4 Testing on the CPU while the card is busy — the owner's question
+
+The owner, verbatim: *"would the CPU perfectly substitute the GPU and have the same behaviour if we
+were to run some longer tests while not being at the computer and the GPU was busy with a different
+batch task? I could see that being useful but bringing our build from 5 min to 50 min just to save 5
+min of GPU time generally doesnt make sense when we are working on the app itself."*
+
+- **The build and the suite never needed the card.** `cargo test --workspace` runs on stand-ins: 144
+  rows (and 1 ignored) in about 5 s of test time after the compile, with no model at all. So a busy GPU never slows the
+  development loop.
+- **For real-model runs the CPU is not a perfect substitute.** Measured 2026-09-25, with the same
+  server, arguments and decode fields on both engines:
+  - **Clean speech: identical.** jfk in English (large-v3) and in Norwegian (nb-large) gave the same
+    text on both, and the same language probabilities to three decimals.
+  - **Hesitant speech: different.** In the 71 s think-aloud clip, the CPU wrote a filler the GPU
+    left out: "…and not **uh** try to be greedy". The two engines' arithmetic is not bit-identical,
+    so near-ties can resolve differently. Fillers are exactly such ties, and the dictaphone's
+    think-aloud markers act on fillers.
+  - **16–34× slower** (§5.1).
+- **So:**
+  - develop on the stand-ins, as today;
+  - check real models on the GPU, with the owner's go; that takes minutes;
+  - use the CPU only for unattended long runs, tag each result with its engine, and never compare a
+    CPU run line by line against a GPU run.
+
+  The bake-off in particular compares its models on one engine: the literal model keeps fillers,
+  and fillers are what the two engines disagree on.
 
 ## 6. Acceptance — how both sides prove it
 
@@ -469,11 +536,12 @@ The rows:
    thread.
 3. A reclaim is followed by no restart until a new turn is granted. *Mutant:* restart on the next
    request, as today.
-4. The turn is released after the last idle unload and not before. A process that does not exit
-   within the bound keeps the turn.
-5. An unreachable coordinator while asking means the CPU; while holding, the turn is kept.
-6. When another holder has the card, the dictation happens on the CPU (per the answer to §5), and
-   the page names the holder.
+4. The turn is released when the app stops and not before — an unload that leaves nothing on the
+   card keeps it. A process that does not exit within the bound keeps the turn.
+5. An unreachable coordinator while asking means no GPU and a sentence (no CPU fallback); while
+   holding, the turn is kept.
+6. When another holder has the card, push-to-talk refuses at once, names the holder, and keeps the
+   audio for Retry (§5.1).
 7. The machine lock, at a **private** path: `cardlock.py` holding it blocks the dictaphone's GPU
    start, and the dictaphone holding it makes `cardlock.py` wait. With `TMP ≠ TEMP`, both sides find
    the same file.
@@ -516,7 +584,7 @@ The rows:
   - [registry.rs](../crates/dictaphone-core/src/engine/registry.rs): the per-run fallback.
   - [manager.rs](../crates/dictaphone-core/src/jobs/manager.rs): the language check, compare with no
     list.
-  - [config.rs](../crates/dictaphone-core/src/config.rs): reserve 2 048 MiB, idle 20 min, load
+  - [config.rs](../crates/dictaphone-core/src/config.rs): reserve 2 048 MiB, no idle unload (0 = never), load
     timeout 1 800 s, warm at start.
   - [MODELS.md](MODELS.md): sizes, sha256, CPU timings.
   - [REGISTER.md](REGISTER.md): rows 16 and 28.

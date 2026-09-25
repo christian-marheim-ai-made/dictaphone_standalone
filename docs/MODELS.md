@@ -122,6 +122,22 @@ started as the app starts it, and every request carried the app's own decode fie
 - **The desktop's share varies.** Today it was 4 334 MiB (Chrome, two VLC players, Discord, Spotify,
   Steam and more), against ≈ 650–820 MiB measured earlier in the week. That is why the guard reads free
   VRAM rather than trusting a budget.
+- **The CPU engine against the GPU**, with the same server version, arguments and decode fields (the
+  CPU half ran afterwards, off the card; `cpu_compare.py`, `cpu_run/`):
+
+  | clip | GPU (warm) | CPU | ratio | same text? |
+  |---|---|---|---|---|
+  | jfk.wav, English, large-v3 | 0.65 s | 22.0 s | 34× | **yes** |
+  | jfk.wav, Norwegian, nb-large | 0.84 s | 14.9 s | 18× | **yes** |
+  | the 71 s think-aloud clip, English, large-v3 | 3.3 s | 53.0 s | 16× | **no** |
+
+  The language probabilities matched to three decimals, and so did clean speech. Hesitant speech did
+  not: in the think-aloud clip the CPU wrote a filler the GPU left out ("…and not **uh** try to be
+  greedy").
+
+  The two engines' arithmetic is not bit-identical, so near-ties resolve differently, and fillers are
+  such ties. So a CPU run stands in for a GPU run on "does it work", not on exact output. The texts
+  were compared over the first 160 characters, all that `results.json` kept of the GPU side.
 
 ## Engines
 
