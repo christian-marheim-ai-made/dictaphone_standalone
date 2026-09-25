@@ -194,7 +194,7 @@ app's decoding values: beam 5, VAD). "Right / wrong / nothing" at confidence 0.6
 
 For the command DECIDE step (text + game state -> command, act or ask), not for speech: Laya reads text
 or JSON and answers typed questions with probabilities; it never hears audio. The owner said
-*"Download"*. Nothing has been run yet: its Python runtime is not installed.
+*"Download"*, then *"Yes"* to its runtime: `E:\dictaphone\venv-laya` (Python 3.12.2, torch 2.14.0+cpu, transformers 5.17.0, 813 MB; the system Python untouched).
 
 | file | bytes | sha256 / git blob | source | licence |
 |---|---|---|---|---|
@@ -212,6 +212,30 @@ or JSON and answers typed questions with probabilities; it never hears audio. Th
   acting wrongly (`cost_wrong_act` 3.0) against escalating (`escalate` 0.5): the act-or-ask question.
 - Its own card: 322M parameters, ~33 ms per question on a T4; untuned models are over-confident;
   yes/no questions "can follow option labels instead of the state"; weak on 50+ options.
+
+**First look (2026-09-25, zero-shot, processor, 4 threads)** — `laya-first-look-20260925-214416.json` beside the
+takes; the script is `tools/laya_first_look.py`. One choice question: the 15 commands (their Norwegian phrases as the
+option text) plus "none"; the state is what Whisper wrote. A command fires at p ≥ 0.6, as for the matcher.
+
+- **Typed phrases:** 17 of the list's own 30 phrases right, 5 wrong, 8 nothing ("trekk tilbake" → hold, 0.38;
+  five wrong ones went to come-to-me or hold at 0.64–0.94). Must-not-fire lines: 3 of 5 held back; "hva skjer nå" →
+  come-to-me 0.87 and "jeg må ta en pause" → cancel 0.98 fired.
+- **What Whisper wrote for the 15 takes** (90 transcripts, both devices, free mode): the matcher 55 right / 6 wrong /
+  29 nothing; Laya 34 / 11 / 45. Different failures: Laya reads meaning, the matcher reads letters. Laya held back
+  all six of the matcher's wrong fires ("Fortsatt.", "Katt.", "Ja, trakk.") and called nonsense "none" ("Penger.",
+  "Unnskyld."), but missed sound-alike spellings the matcher catches ("Langrep." for "til angrep" → none 0.96) and
+  guessed meaning into noise ("Lang kjøp." → loot 1.00).
+- **"Tilbake." → back, 0.98 (five times):** a real overlap in the command list, not only Laya's mistake. "Tilbake"
+  means back; the retreat phrase "trekk tilbake" and the back command ("bakover") share the meaning, and the matcher
+  said retreat only because the letters match.
+- **Context:** a clear "Angrip!" stayed attack (0.98–0.99) at 5 % health and losing and at full health and winning.
+  A clear "Trekk tilbake." was hold (0.29) with no state and retreat (0.76–0.79) with either state: any state text
+  changed the answer on a clear phrase.
+  The murky "Det er et langt grøt." went to attack (0.56) at 5 % health and to retreat (0.41) when winning — the
+  opposite of a sensible prior, possibly following words in the state ("fleeing"). Untrained, the state moves
+  the answer but not sensibly.
+- **`act_probability` was 1.00 on every non-empty text:** the act-or-ask head says nothing untrained.
+- **Speed:** cold load 26.2 s; 187 ms per question median (211 p90). The card was not used.
 
 ## Engines
 
