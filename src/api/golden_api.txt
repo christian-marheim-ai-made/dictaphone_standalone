@@ -490,7 +490,9 @@ POST /api/script/open -> 200
     "corpus": "<path>",
     "current": {
       "clip": "clip01",
+      "command": "attack",
       "guidance": "command: attack — take 1 of 2",
+      "original": "angrip",
       "text": "angrip"
     },
     "index": 0,
@@ -513,7 +515,9 @@ POST /api/script/take -> 200
     "corpus": "<path>",
     "current": {
       "clip": "clip02",
-      "guidance": "must NOT fire",
+      "command": "none",
+      "guidance": "command: none — must NOT fire",
+      "original": "ikke angrip",
       "text": "ikke angrip"
     },
     "index": 1,
@@ -521,7 +525,7 @@ POST /api/script/take -> 200
     "last": {
       "clip": "clip01",
       "recording_id": "<id1>",
-      "text": "angrip"
+      "text": "gå til angrep"
     },
     "name": "commands/record-no.txt",
     "saved": 1,
@@ -535,15 +539,17 @@ POST /api/script/goto -> 200
     "corpus": "<path>",
     "current": {
       "clip": "clip01",
+      "command": "attack",
       "guidance": "command: attack — take 1 of 2",
-      "text": "angrip"
+      "original": "angrip",
+      "text": "gå til angrep"
     },
     "index": 0,
     "language": "no",
     "last": {
       "clip": "clip01",
       "recording_id": "<id1>",
-      "text": "angrip"
+      "text": "gå til angrep"
     },
     "name": "commands/record-no.txt",
     "saved": 1,

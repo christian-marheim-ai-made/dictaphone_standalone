@@ -153,12 +153,19 @@ benchmark folder, with the same files `bench-record` writes, and the page moves 
 - **After each take** the page shows what the model heard.
 - **Opening a script** sets the page's language to match it.
 - **You can stop half-way:** reopening a script starts at the first line without a take.
+- **Every phrase is said three times.**
+- **Say it your way:** the phrase is an editable box. Change the words before you record, press Enter
+  to keep them, or Esc to undo. The take is saved with your words, and still counts as the same command
+  (`<clip>.json`). Your wording carries to that phrase's remaining takes, and to a reopened script
+  (`rewrites.json`).
+- **After the session,** `python tools\command_bench.py sync --corpus benchmark\commands-no --lang no`
+  writes your wording into `commands.toml` (review it with `git diff`).
 - **A separate profile** keeps the takes out of your normal recordings: `.\run.ps1 commands`.
 
 ```powershell
 # 1. The commands: edit fixtures\commands\commands.toml, then regenerate the recording scripts
 python tools\command_bench.py prompts
-# 2. Record them (65 short clips per language)
+# 2. Record them: in the page's script panel (below), or here (105 short clips per language)
 dictaphone bench-record benchmark\commands-no fixtures\commands\record-no.txt
 dictaphone bench-record benchmark\commands-en fixtures\commands\record-en.txt
 # 3. Measure (the processor; --device gpu --gpu-go only with the owner's go for the card)

@@ -174,7 +174,7 @@ async fn the_http_contract_is_unchanged() {
     let dir = tempfile::tempdir().unwrap();
     let commands = dir.path().join("scripts").join("commands");
     std::fs::create_dir_all(&commands).unwrap();
-    std::fs::write(commands.join("record-no.txt"), "# command: attack — take 1 of 2\nangrip\n# must NOT fire\nikke angrip\n").unwrap();
+    std::fs::write(commands.join("record-no.txt"), "# command: attack — take 1 of 2\nangrip\n# command: none — must NOT fire\nikke angrip\n").unwrap();
     let mut s = Session { app: app(dir.path()), norm: Normalizer::new(dir.path()), out: String::new() };
 
     s.call(Method::GET, "/api/status", None).await;
@@ -202,7 +202,8 @@ async fn the_http_contract_is_unchanged() {
     s.call(Method::POST, "/api/script/open", Some(json!({ "name": "../commands/record-no.txt" }))).await;
     s.call(Method::POST, "/api/script/open", Some(json!({ "name": "commands/record-no.txt" }))).await;
     s.call(Method::POST, "/api/script/take", Some(json!({ "recording_id": unknown }))).await;
-    s.call(Method::POST, "/api/script/take", Some(json!({ "recording_id": id }))).await;
+    // Said in the owner's own words: the take keeps its command, and going back shows the new words.
+    s.call(Method::POST, "/api/script/take", Some(json!({ "recording_id": id, "text": "gå til angrep" }))).await;
     s.call(Method::POST, "/api/script/goto", Some(json!({ "index": 0 }))).await;
     s.call(Method::POST, "/api/script/close", None).await;
     s.call(Method::GET, "/api/script", None).await;

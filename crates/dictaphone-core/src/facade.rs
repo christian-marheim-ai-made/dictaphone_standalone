@@ -617,12 +617,13 @@ impl Dictaphone {
         self.script.lock().unwrap().as_ref().map(Script::state)
     }
 
-    /// Save recording `id`'s audio as the open script's current line's take, and move on.
-    pub fn script_take(&self, id: Uuid) -> Result<ScriptState> {
+    /// Save recording `id`'s audio as the open script's current line's take, and move on. `said` is
+    /// the wording actually spoken when the owner changed it (it is remembered for the phrase).
+    pub fn script_take(&self, id: Uuid, said: Option<&str>) -> Result<ScriptState> {
         self.store.get_meta(id).ok_or(DictaphoneError::NotFound)?;
         let mut slot = self.script.lock().unwrap();
         let script = slot.as_mut().ok_or_else(|| conflict("no script is open"))?;
-        script.take(&self.store.audio_path(id), id).map_err(conflict)
+        script.take(&self.store.audio_path(id), id, said).map_err(conflict)
     }
 
     /// Go to a line of the open script (redo the previous one, skip one).

@@ -1051,13 +1051,19 @@ function renderScript(s) {
     $("script-progress").textContent =
       "Line " + (s.index + 1) + " of " + s.total + " · " + s.saved + " saved · into " + s.corpus;
     $("script-guidance").textContent = s.current.guidance;
-    $("script-text").textContent = s.current.text;
+    $("script-text").value = s.current.text;
+    $("script-text").disabled = false;
+    $("script-original").textContent = s.current.text !== s.current.original
+      ? "Your wording — the script said: “" + s.current.original + "”" : "";
     $("script-hint").textContent =
-      "Script: your next recording is saved as " + s.current.clip + ". R = record / stop, B = redo previous, S = skip.";
+      "Script: your next recording is saved as " + s.current.clip +
+      ". R = record / stop, B = redo previous, S = skip. Change the words in the box first if you say it differently.";
   } else {
     $("script-progress").textContent = "All " + s.total + " lines passed · " + s.saved + " saved in " + s.corpus;
     $("script-guidance").textContent = "";
-    $("script-text").textContent = "✓ Done";
+    $("script-text").value = "✓ Done";
+    $("script-text").disabled = true;
+    $("script-original").textContent = "";
     $("script-hint").textContent = "Script done: B redoes the last line; Close script to record normally again.";
   }
   $("script-back-btn").disabled = s.index === 0;
@@ -1066,7 +1072,9 @@ function renderScript(s) {
 
 async function takeScriptLine(id) {
   try {
-    const r = await api("/api/script/take", { method: "POST", body: JSON.stringify({ recording_id: id }) });
+    // The words in the box are what was said: the owner may have changed them to his own wording.
+    const text = $("script-text").value;
+    const r = await api("/api/script/take", { method: "POST", body: JSON.stringify({ recording_id: id, text }) });
     renderScript(r.script);
     const take = r.script && r.script.last;
     if (take) {
@@ -1135,6 +1143,15 @@ function init() {
   $("script-close-btn").onclick = closeScript;
   $("script-back-btn").onclick = () => scriptGoto(-1);
   $("script-skip-btn").onclick = () => scriptGoto(+1);
+  // In the words box: Enter keeps the wording (and gives R, B and S back), Esc undoes the edit.
+  $("script-text").addEventListener("keydown", (e) => {
+    if (e.key === "Enter") { e.preventDefault(); e.target.blur(); }
+    else if (e.key === "Escape") {
+      e.preventDefault();
+      if (state.script && state.script.current) e.target.value = state.script.current.text;
+      e.target.blur();
+    }
+  });
 
   loadStatus();
   loadDevices();

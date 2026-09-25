@@ -200,6 +200,9 @@ struct ScriptOpenReq {
 #[derive(Deserialize)]
 struct ScriptTakeReq {
     recording_id: Uuid,
+    /// The words actually said, when the owner changed the line's wording.
+    #[serde(default)]
+    text: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -413,7 +416,7 @@ async fn script_open(State(st): State<Shared>, Json(req): Json<ScriptOpenReq>) -
 
 /// Save a recording as the open script's current line's take (the page sends the id `stop` gave it).
 async fn script_take(State(st): State<Shared>, Json(req): Json<ScriptTakeReq>) -> Result<Json<ScriptResp>, AppError> {
-    let script = blocking(&st, move |d| d.script_take(req.recording_id)).await?;
+    let script = blocking(&st, move |d| d.script_take(req.recording_id, req.text.as_deref())).await?;
     Ok(Json(ScriptResp { script: Some(script) }))
 }
 

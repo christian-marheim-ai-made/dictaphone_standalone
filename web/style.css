@@ -254,7 +254,10 @@ mark.diff { background: #6b4a1f; }
 .script-open-row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-top: 10px; }
 .script-open-row select { min-width: 0; max-width: 100%; }
 .script-guidance { color: var(--muted); font-size: 13px; margin: 12px 0 0; }
-.script-text { font-size: 32px; font-weight: 600; line-height: 1.25; margin: 4px 0 8px; overflow-wrap: anywhere; }
+.script-text { font: inherit; font-size: 32px; font-weight: 600; line-height: 1.25; margin: 4px 0 8px; width: 100%;
+  color: var(--text); background: transparent; border: 1px dashed var(--border); border-radius: 8px; padding: 4px 10px; }
+.script-text:focus { outline: none; border-color: var(--accent); background: var(--panel-2); }
+.script-text:disabled { border-color: transparent; }
 .script-controls { display: flex; gap: 8px; flex-wrap: wrap; }
 .script-hint { color: var(--accent-2); }
 .engines-list { display: flex; flex-direction: column; gap: 6px; margin-top: 10px; }

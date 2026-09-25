@@ -6,8 +6,11 @@ and on the graphics card. For each: how often the wrong command fires, how often
 refused, the response time and the memory.
 
     python tools/command_bench.py prompts
-        writes fixtures/commands/record-no.txt and record-en.txt from fixtures/commands/commands.toml,
-        for `dictaphone bench-record`
+        writes fixtures/commands/record-no.txt and record-en.txt from fixtures/commands/commands.toml:
+        every phrase three times, each line tagged "command: <id>" (or "none"), for the page's script
+        panel or `dictaphone bench-record`
+    python tools/command_bench.py sync --corpus benchmark/commands-no --lang no
+        writes the owner's own wording from a session (its rewrites.json) back into commands.toml
     python tools/command_bench.py run --corpus benchmark/commands-no --lang no \\
         --models E:/dictaphone/models/nb-whisper-tiny.bin,E:/dictaphone/models/nb-whisper-base.bin
         [--modes free,guided] [--device cpu|gpu] [--threads 4] [--out results.json]
@@ -20,8 +23,10 @@ Two ways to recognise a command:
   guided  whisper-cli decodes under a grammar that only allows the command phrases, or a negation
           followed by one (which means no command); the confidence is the mean token probability.
 
-A clip's expected answer comes from its reference text (the phrase that was read): a command id, or
-"none" for the negatives. Scoring at each threshold: correct, wrong fire (a command fired that was
+A clip's expected answer is the command its take recorded (`<clip>.json`, written by the page's script
+panel, where the owner may say a phrase in his own words); a corpus without those falls back to looking
+the reference text up in the command list. The owner's wording from the corpus joins the command list
+for the run, so the matcher and the guided grammar know it. Scoring at each threshold: correct, wrong fire (a command fired that was
 not meant; the worst error), refused (a meant command was not fired), and negatives ignored.
 
 Standard library only. The GPU needs the owner's go: --device gpu refuses without --gpu-go, and then
@@ -89,7 +94,7 @@ def expected_for(reference, catalog, lang):
     return None
 
 
-def write_prompts(catalog=None, out_dir=None, takes=2):
+def write_prompts(catalog=None, out_dir=None, takes=3):
     catalog = catalog or load_catalog()
     out_dir = Path(out_dir or CATALOG.parent)
     for lang, name in (("no", "Norwegian — say it the way you would in a fight (Bergensk)"),
@@ -104,8 +109,9 @@ def write_prompts(catalog=None, out_dir=None, takes=2):
                     lines.append(f"# command: {c['id']} — take {take} of {takes}")
                     lines.append(phrase)
         for neg in catalog.get("negatives", {}).get(lang, []):
-            lines.append("# must NOT fire: say it as ordinary talk")
-            lines.append(neg)
+            for take in range(1, takes + 1):
+                lines.append(f"# command: none — must NOT fire: say it as ordinary talk (take {take} of {takes})")
+                lines.append(neg)
         path = out_dir / f"record-{lang}.txt"
         path.write_text("\n".join(lines) + "\n", encoding="utf-8")
         spoken = sum(1 for line in lines if line and not line.startswith("#"))
@@ -278,11 +284,11 @@ def run_free(model, clips, lang, device, threads, catalog, log_dir):
             time.sleep(0.1)
         load_ms = round((time.perf_counter() - t0) * 1000)
         rows = []
-        for wav, ref in clips:
-            ms, text = post(port, wav, app_fields(lang))
+        for c in clips:
+            ms, text = post(port, c["wav"], app_fields(lang))
             cid, score, why = match_free(text, catalog, lang)
-            rows.append({"clip": Path(wav).name, "reference": ref, "heard": text, "got": cid,
-                         "score": score, "why": why, "ms": ms})
+            rows.append({"clip": Path(c["wav"]).name, "reference": c["ref"], "expected": c["expected"],
+                         "heard": text, "got": cid, "score": score, "why": why, "ms": ms})
         gpu = gpu_used_mib() - before if device == "gpu" else None
         return {"load_ms": load_ms, "peak_ram_mib": job.peak_mib(), "gpu_mib": gpu, "rows": rows}
     finally:
@@ -303,7 +309,8 @@ def run_guided(model, clips, lang, device, threads, catalog, log_dir):
     grammar = grammar_for(catalog, lang)
     rows, loads, gpu_peak = [], [], None
     with tempfile.TemporaryDirectory(prefix="cmdbench-") as tmp:
-        for wav, ref in clips:
+        for c in clips:
+            wav, ref = c["wav"], c["ref"]
             base = Path(tmp) / Path(wav).stem
             cmd = [str(ENGINES[device] / "whisper-cli.exe"), "-m", str(model), "-f", str(wav), "-l", lang,
                    "-t", str(threads), "-bs", "5", "-bo", "5", "--vad", "-vm", str(VAD),
@@ -326,8 +333,8 @@ def run_guided(model, clips, lang, device, threads, catalog, log_dir):
             cid, why = match_guided(text, catalog, lang)
             conf = round(statistics.fmean(probs), 3) if probs else 0.0
             loads.append(times.get("load", 0.0))
-            rows.append({"clip": Path(wav).name, "reference": ref, "heard": text, "got": cid,
-                         "score": conf, "why": why,
+            rows.append({"clip": Path(wav).name, "reference": ref, "expected": c["expected"],
+                         "heard": text, "got": cid, "score": conf, "why": why,
                          "ms": round(times.get("total", 0.0) - times.get("load", 0.0))})
     peak = job.peak_mib()
     job.close()
@@ -342,7 +349,7 @@ def score(rows, catalog, lang):
     for t in THRESHOLDS:
         c = {"correct": 0, "wrong_fire": 0, "refused": 0, "ignored_ok": 0, "unscored": 0}
         for r in rows:
-            want = expected_for(r["reference"], catalog, lang)
+            want = r["expected"]
             got = r["got"] if r["score"] >= t else "none"
             if want is None:
                 c["unscored"] += 1
@@ -358,18 +365,85 @@ def score(rows, catalog, lang):
     return out
 
 
-def corpus(dir_):
+def corpus(dir_, catalog, lang):
+    """The clips, each with its reference and expected answer: the command its take recorded
+    (`<clip>.json`), else the reference looked up in the command list."""
     clips = []
     for wav in sorted(Path(dir_).glob("*.wav")):
-        ref = wav.with_suffix(".txt")
-        clips.append((str(wav), ref.read_text(encoding="utf-8").strip() if ref.exists() else ""))
+        ref_path, rec_path = wav.with_suffix(".txt"), wav.with_suffix(".json")
+        ref = ref_path.read_text(encoding="utf-8").strip() if ref_path.exists() else ""
+        command = json.loads(rec_path.read_text(encoding="utf-8")).get("command") if rec_path.exists() else None
+        clips.append({"wav": str(wav), "ref": ref, "command": command,
+                      "expected": command if command else expected_for(ref, catalog, lang)})
     return clips
+
+
+def augment(catalog, clips, lang):
+    """The owner's wording from the corpus joins the command list for this run (a copy)."""
+    cat = json.loads(json.dumps(catalog))
+    by_id = {c["id"]: c for c in cat["command"]}
+    added = []
+    for c in clips:
+        cid, ref = c["command"], c["ref"]
+        if not cid or not ref:
+            continue
+        if cid == "none":
+            negs = cat.setdefault("negatives", {}).setdefault(lang, [])
+            if words(ref) not in [words(n) for n in negs]:
+                negs.append(ref)
+                added.append(("none", ref))
+        elif cid in by_id:
+            phrases = by_id[cid].setdefault(lang, [])
+            if words(ref) not in [words(p) for p in phrases]:
+                phrases.append(ref)
+                added.append((cid, ref))
+    return cat, added
+
+
+def sync(corpus_dir, lang, catalog_path=CATALOG):
+    """Write a session's rewrites (the owner's wording) into commands.toml, phrase by phrase, inside
+    the right command's `<lang> = [...]` line. Prints each change; review it with `git diff`."""
+    rewrites_path = Path(corpus_dir) / "rewrites.json"
+    if not rewrites_path.exists():
+        say(f"no rewrites in {corpus_dir}: nothing to write")
+        return 0
+    rewrites = json.loads(rewrites_path.read_text(encoding="utf-8"))
+    raw = Path(catalog_path).read_bytes()
+    crlf = b"\r\n" in raw
+    lines = raw.decode("utf-8").replace("\r\n", "\n").split("\n")
+    changed = 0
+    for rw in rewrites:
+        cid, old, new = rw.get("command"), rw["original"], rw["text"]
+        header = "[negatives]" if cid in (None, "none") else None
+        block = False
+        for i, line in enumerate(lines):
+            s = line.strip()
+            if s.startswith("["):
+                block = (s == header) if header else False
+                continue
+            if not header and s == f'id = "{cid}"':
+                block = True
+                continue
+            if block and s.startswith(f"{lang} = [") and f'"{old}"' in line:
+                lines[i] = line.replace(f'"{old}"', '"' + new.replace('"', '') + '"', 1)
+                say(f"{cid or 'none'} ({lang}): \"{old}\" -> \"{new}\"")
+                changed += 1
+                break
+        else:
+            say(f"!! {cid or 'none'} ({lang}): \"{old}\" not found in {catalog_path} (already synced?)")
+    out = "\n".join(lines)
+    Path(catalog_path).write_bytes((out.replace("\n", "\r\n") if crlf else out).encode("utf-8"))
+    say(f"=== {changed} phrase(s) written to {catalog_path}; regenerate the scripts with `prompts` ===")
+    return 0
 
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
     sub.add_parser("prompts")
+    sy = sub.add_parser("sync")
+    sy.add_argument("--corpus", required=True)
+    sy.add_argument("--lang", required=True, choices=["no", "en"])
     r = sub.add_parser("run")
     r.add_argument("--corpus", required=True)
     r.add_argument("--lang", required=True, choices=["no", "en"])
@@ -383,12 +457,17 @@ def main():
     if a.cmd == "prompts":
         write_prompts()
         return 0
+    if a.cmd == "sync":
+        return sync(a.corpus, a.lang)
 
     catalog = load_catalog()
-    clips = corpus(a.corpus)
+    clips = corpus(a.corpus, catalog, a.lang)
     if not clips:
         say(f"no clips in {a.corpus}")
         return 2
+    catalog, added = augment(catalog, clips, a.lang)
+    for cid, phrase in added:
+        say(f"the owner's wording joins the list for this run: {cid}: \"{phrase}\"")
     lock = None
     if a.device == "gpu":
         if not a.gpu_go:
