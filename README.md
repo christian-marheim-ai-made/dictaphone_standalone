@@ -202,7 +202,7 @@ data/
     approved/<timestamp>-<id>.txt      # exactly what you approved
     engines/<model>.log                # each resident model server's own log
 models/   bin/                         # engine + models (git-ignored; carried by the DVC zip)
-D:\dictaphone\models\                  # the NB-Whisper models (see docs/MODELS.md)
+E:\dictaphone\models\                  # the NB-Whisper models, on the E: SSD (see docs/MODELS.md)
 benchmark/                             # your own-voice bench corpora (git-ignored, private like data/)
 ```
 

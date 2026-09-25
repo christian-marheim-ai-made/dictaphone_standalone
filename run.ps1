@@ -7,14 +7,15 @@
 #   .\run.ps1 arctis -PerRun     # no resident servers: one whisper-cli process per transcription
 #
 # Models (docs\MODELS.md): large-v3 transcribes English (EN); NB-Whisper large transcribes Norwegian,
-# written as Bokmål (NO) or Nynorsk (NN); NB-Whisper medium is there to compare against. Pick the
-# language per recording with the EN / NO / NN toggle (key L).
+# written as Bokmål (NO) or Nynorsk (NN); NB-Whisper medium and the literal (verbatim) NB-Whisper
+# large are there to compare against — Compare runs every model except the one that wrote the
+# transcript. Pick the language per recording with the EN / NO / NN toggle (key L).
 #
 # Resident servers keep a model loaded so a dictation comes back in about a second instead of
 # reloading a 3 GB model each time. On the GPU a resident only starts if the card has room (it keeps
 # a 2 GB reserve free for everything else), and it stops after 20 idle minutes. The page's
-# "Engines" panel shows them and can unload one. A model loaded cold from D: (a hard disk) takes
-# minutes; afterwards Windows keeps it cached.
+# "Engines" panel shows them and can unload one. The NB models live on the E: SSD (moved off the D:
+# hard disk on 2026-09-25, where a cold load took up to 14 minutes); afterwards Windows keeps them cached.
 #
 # Each PROFILE keeps its OWN recordings + approved text, while the VOICE MEMORY (glossary, learned
 # corrections, think-aloud markers) is SHARED at data\memory-shared.json — it is your vocabulary,
@@ -52,9 +53,9 @@ if ($PerRun) {
 }
 
 # Models. A file that is missing is skipped with a warning (then large-v3 serves every language).
-$nb = 'D:\dictaphone\models'
+$nb = 'E:\dictaphone\models'
 $env:DICTAPHONE_WHISPER_MODEL = Join-Path $root 'models\ggml-large-v3.bin'
-$env:DICTAPHONE_MODELS = "nb-large=$nb\nb-whisper-large.bin;nb-medium=$nb\nb-whisper-medium.bin"
+$env:DICTAPHONE_MODELS = "nb-large=$nb\nb-whisper-large.bin;nb-medium=$nb\nb-whisper-medium.bin;nb-large-verbatim=$nb\nb-whisper-large-verbatim.bin"
 $env:DICTAPHONE_MODEL_EN = 'large-v3'
 $env:DICTAPHONE_MODEL_NO = 'nb-large'
 $env:DICTAPHONE_MODEL_NN = 'nb-large'
@@ -65,7 +66,7 @@ Write-Host ''
 Write-Host ('  Dictaphone [{0}] -> http://127.0.0.1:7867   (Ctrl+C to stop)' -f $Profile) -ForegroundColor Cyan
 Write-Host ('  data:    {0}' -f $env:DICTAPHONE_DATA) -ForegroundColor DarkGray
 Write-Host ('  engine:  {0}{1}' -f $engine, $(if ($PerRun) { '  (per-run, no residents)' } else { '  (resident servers)' })) -ForegroundColor DarkGray
-Write-Host '  models:  EN large-v3 · NO/NN nb-large · compare nb-medium' -ForegroundColor DarkGray
+Write-Host '  models:  EN large-v3 · NO/NN nb-large · compare nb-medium, nb-large-verbatim' -ForegroundColor DarkGray
 Write-Host '  Tip: choose your input device and EN / NO / NN in the page before recording.'
 Write-Host ''
 

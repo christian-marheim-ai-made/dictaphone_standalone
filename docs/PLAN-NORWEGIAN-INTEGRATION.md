@@ -2,8 +2,10 @@
 
 PROVENANCE: AGENT-DERIVED over the owner's brief of 2026-09-23 · STATUS: **RULED 2026-09-23**
 (SI-1…SI-5 by the owner, verbatim in §10; SI-6…SI-8 on their defaults; everything else is the
-agent's deep-tech call, ledgered in §11) · amends `PLAN.md` D6, D7, D19 · companion to `PLAN.md` §18
-(the measured state this plan starts from).
+agent's deep-tech call, ledgered in §11) · **answers of 2026-09-25 in §10a** (models moved to E:,
+SI-4 confirmed under the card-rental rule, the literal model downloaded, the infrastructure spec
+[SPEC-CARD-RENTAL.md](SPEC-CARD-RENTAL.md)) · amends `PLAN.md` D6, D7, D19 · companion to `PLAN.md`
+§18 (the measured state this plan starts from).
 
 ---
 
@@ -173,6 +175,8 @@ resident path is **4.7× faster on short utterances** and gives three hardening 
 | S6 (loose) | Hotkey push-to-talk client | dictate into any window | manual + a paste-target test | S4; SI-5 |
 | S7 (loose) | Fine-tune seam | a LoRA run over the accumulated raw→verbatim pairs | trigger-gated, §8 | corpus size |
 | S8 (loose) | Nynorsk output, game integration | — | — | owner demand |
+| S9 | **Rent the card** ([SPEC-CARD-RENTAL.md](SPEC-CARD-RENTAL.md)) | Nothing of the dictaphone touches the GPU without a turn from llm-bootstrap's coordinator (or, with none configured, the machine lock); a hung dictaphone's models are all ended on proof | the spec's §6 rows against the real `coordinator.py --hardware none` (which ends nothing) and `fake-whisper-server`; ending on proof by the coordinator's own `end_on_proof` on a stand-in the row started (or the spec's I-6b mode); mutants: a restart after a reclaim, a spawn before the grant, a beat that outlives a stalled reaper | the coordinator's multi-process turn (spec I-1); the owner's answer to spec §5 |
+| S10 (loose) | Command model — text → executable commands (owner, 2026-09-25) | an approved transcript becomes commands a host app can run, from a small model inside the same rental | — (to design: the model, the grammar, what a "command" is) | S9; the owner's go for a small instruct model (none on disk) |
 
 Order: **S0 → S1 → S3 → S2 → S4 → S5**; S0 can start the moment SI-3 (downloads) is ruled and the
 owner has 20 minutes for the corpus. S1 needs nothing and is buildable now.
@@ -185,10 +189,10 @@ owner has 20 minutes for the corpus. S1 needs nothing and is buildable now.
 |---|---|---|---|---|
 | SI-1 | Written target form: Bokmål or Nynorsk? NB-Whisper does both (`no` / `nn`), the reference transcripts and the pack must pick one | **Default Bokmål** (`no`); Nynorsk as a later toggle | S0 corpus references, S1 pack | **RULED — both** (§10): Bokmål is the written default, Nynorsk is a first-class toggle now, not deferred |
 | SI-2 | Dialect region matters for the pack (Trøndersk `itj`, western `ikkje`, `ei` as negation) and for what the bench should stress | Owner names the region in one word; default = include all common negation forms except `ei` | S1 tuning | **RULED — Bergensk** (§10) |
-| SI-3 | Downloads are owner-gated (PLAN §13): NB-Whisper large `ggml-model.bin` (~3.1 GB) and `ggml-model-q5_0.bin` (~1 GB), NB-Whisper medium (~1.5 GB); optional large-v3-turbo (1.6 GB). C: has 27 GB free; `models/` is git-ignored and DVC-carried | Owner says which; default = NB-Whisper large + medium (≈4.6 GB) | S0 | **RULED — approved, to D:** → `D:\dictaphone\models` (§10) |
-| SI-4 | GPU residency vs the "one model on the GPU" machine rule: two servers (~7 GB) / one server + `/load` swap (~2.8 s per toggle) / one bilingual model | Default = one server + swap until S0 shows NB-Whisper's English is close enough for one model | S2, S3 | **RULED — two or more residents, for comparison, if the card has room** (§10); conflicts with the standing one-model rule → scoped + guarded, see §10 |
+| SI-3 | Downloads are owner-gated (PLAN §13): NB-Whisper large `ggml-model.bin` (~3.1 GB) and `ggml-model-q5_0.bin` (~1 GB), NB-Whisper medium (~1.5 GB); optional large-v3-turbo (1.6 GB). C: has 27 GB free; `models/` is git-ignored and DVC-carried | Owner says which; default = NB-Whisper large + medium (≈4.6 GB) | S0 | **RULED — approved, to D:** → `D:\dictaphone\models` (§10) · **moved to E: 2026-09-25** (§10a) |
+| SI-4 | GPU residency vs the "one model on the GPU" machine rule: two servers (~7 GB) / one server + `/load` swap (~2.8 s per toggle) / one bilingual model | Default = one server + swap until S0 shows NB-Whisper's English is close enough for one model | S2, S3 | **RULED — two or more residents, for comparison, if the card has room** (§10); conflicts with the standing one-model rule → scoped + guarded, see §10 · **confirmed 2026-09-25**, and re-framed by the card-rental rule (§10a) |
 | SI-5 | First integration mode: HTTP API (exists) / Rust lib facade / global hotkey + paste | Default = lib facade (S4) with HTTP kept; hotkey client after | S4, S6 | **RULED — approved** (lib facade first) |
-| SI-6 | Which NB-Whisper variant feeds the immutable RAW layer: standard (clean, punctuated) or the literal lower-cased one (keeps fillers) | Default = standard; the tool's Verbatim layer is for *mishearings*, not for reinstating fillers | S0 | **REOPENED by evidence (§11)**: the standard model paraphrased English speech; if it also condenses Norwegian, the RAW layer stops being "what was heard". Measured on the owner's corpus in S0; the verbatim variant is a candidate download (owner's go) |
+| SI-6 | Which NB-Whisper variant feeds the immutable RAW layer: standard (clean, punctuated) or the literal lower-cased one (keeps fillers) | Default = standard; the tool's Verbatim layer is for *mishearings*, not for reinstating fillers | S0 | **REOPENED by evidence (§11)**: the standard model paraphrased English speech; if it also condenses Norwegian, the RAW layer stops being "what was heard". Measured on the owner's corpus in S0; the verbatim variant is a candidate download (owner's go) · **2026-09-25: download approved** — `nb-large-verbatim` is on E: and in Compare; the corpus decides (§10a) |
 | SI-7 | Privacy of the Norwegian own-voice corpus: `benchmark/` is git-ignored; the English 71 s fixture *is* committed | Default = corpus stays out of git; if a Norwegian fixture is ever committed it is the owner's explicit call, like the English one | S0 | DEFAULT applied (out of git) |
 | SI-8 | Engine version pinning: the adapter hard-codes `v1.9.1-cli`; the resident server adds a second binary to pin | Agent: stamp the version from `--version` output at startup (S3) | — | agent-owned, done in S3 |
 | SI-9 | *(new, launch audit §11)* The silence proxy flags real speech: on the laptop mic **14 of 15** real-speech segments across the three recordings carry "possible non-speech", because it compares against a fixed RMS of 0.03 the quiet mic never reached | Calibrate relative to the recording's own speech level; pin it with the committed 71 s fixture (red before, green after) | trust in the review queue | **closed in S1b** — measured: real-speech segments reach 0.65–1.56× the recording's speech level (p90 of 20 ms frame RMS), the gaps between them 0.01–0.15×; a linear ramp from 0.10× (silence) to 0.50× (speech). The fixture's nine speech windows went from 0.43–0.79 to below 0.40; the near-silent gate now asks whether the loudest 5 % of frames reach 0.004 (speech recordings 0.013–0.023, room noise 0.0009–0.0016) |
@@ -255,6 +259,27 @@ mechanical instead of hopeful:
    go; the CPU-only engine (`tools/make-cpu-engine.ps1`) is how verification stays off it.
 
 The owner confirms this scoping with one yes/no in the 2026-09-23 report.
+
+### 10a. Answers of 2026-09-25 (verbatim) and what each changes
+
+| Question (2026-09-24 report) | Owner's words | What changes |
+|---|---|---|
+| GPU: may I have the card for about 10 minutes? | "Not yet, in the turn after when it releases" | Nothing touched the card on 2026-09-25 either. VRAM at READY per resident and two together, warm latency, and the load time from E: against C: wait for the owner's go |
+| Record the Bergensk prompts? | "Yes i will do this in our first test" | Recorded together at the first test (`dictaphone bench-record benchmark\no fixtures\bench-prompts-no.txt`); nothing before |
+| Move the two NB models, 4.6 GB, from D: to the E: SSD? | "Yes" | Done 2026-09-25: each copy sha256-verified on E:, the D: originals to the Recycle Bin; `run.ps1` points at `E:\dictaphone\models`; REGISTER 16 closed, with a finding — D:'s sequential speed (54–62 MB/s during the copy) was not what made the loads take up to 14.4 minutes |
+| May the dictaphone keep two models on the card at once (SI-4)? | "Yes, what would the total VRAM cost be for this? We'd quicky load an additional translation model as well to translate our text into executable commands" | SI-4 confirmed. New: a **command model** (text → executable commands) inside the same rental — slice S10. The VRAM answer is [SPEC-CARD-RENTAL.md](SPEC-CARD-RENTAL.md) §2: 7 892 MiB (≈ 7.7 GiB) with both languages ready, ≈ 13.5–13.9 GiB with a 7–8B command model, room ≈ 21.2 GiB (estimates, measured at the next GPU go) |
+| Download the literal NB-Whisper variant, about 3.1 GB (SI-6)? | "Sounds like yes, go." | `nb-whisper-large-verbatim.bin` (pinned `9e28cb1f…`, sha256 = upstream) on E:, configured as a compare model; it writes lower-case without punctuation (MODELS.md) |
+| — | "In addition, i want you to write up the specs that you need for the infrastructure. It currently noted that the multi-model at once is not supported today so it is the next feature being implemented" | [SPEC-CARD-RENTAL.md](SPEC-CARD-RENTAL.md): what the dictaphone needs from llm-bootstrap's coordinator (a turn that names several processes; the proof kept a substring of the command line; the machine lock written into the contract) and what it does on its side — slice S9 |
+
+**The card-rental rule (owner, 2026-09-25, given in the llm-bootstrap session), verbatim:** "No, the
+card is 'rented' exclusively, only one app may use it at a time for our scope now. I can imagine
+later a mix but that will be a separate mode for it to run in, normal mode is all or nothing is
+allocated to an app for simplicity and stability." It re-frames SI-4: the dictaphone's residents are
+allowed because they live inside the dictaphone's own rental, not because the card has room beside
+another application. Until S9, the guard checks only free VRAM, so with another application's
+*small* model on the card the dictaphone loads beside it. The ask-first rule keeps the agent off the
+card, but not the owner: `run.ps1` defaults to the cuBLAS engine with residents, so the owner meets
+this gap whenever another application's small model is on the card.
 
 ## 11. Launch audit (2026-09-23, before any slice) and agent ledger
 

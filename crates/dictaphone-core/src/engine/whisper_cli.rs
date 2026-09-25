@@ -110,7 +110,7 @@ impl WhisperCliTranscriber {
 }
 
 /// The verified sha256 recorded in `<model>.provenance.json` (the sidecar format of
-/// `D:\dictaphone\models` and `D:\CodingModels`), if the sidecar says PASS and its byte count still
+/// `E:\dictaphone\models` and `D:\CodingModels`), if the sidecar says PASS and its byte count still
 /// matches the file.
 pub fn sidecar_sha256(model: &Path, size: u64) -> Option<String> {
     let mut sidecar = model.as_os_str().to_owned();
