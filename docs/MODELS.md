@@ -164,6 +164,32 @@ Two more Norwegian sizes exist upstream: medium and large, both already here.
   (`--commands`) and `--grammar` (GBNF) in `whisper-cli`. Its Parakeet engine is there too
   (`parakeet-cli.exe`).
 
+### Measured on the owner's first takes (2026-09-25)
+
+Fifteen takes recorded in the web page's script panel: "angrip", "til angrep", "trekk tilbake",
+"retrett" and "hold stillingen", three each (attack, retreat, hold); no must-not-fire lines yet.
+`command_bench.py run --lang no --modes free`, 4 threads, the model resident (`whisper-server`, the
+app's decoding values: beam 5, VAD). "Right / wrong / nothing" at confidence 0.6. The card run
+(RTX 3090, cuBLAS) had the owner's go; an SS3 test build was compiling on the processor during it.
+
+| model | processor median | card median · p90 | card VRAM (after serving) | right / wrong / nothing (processor · card) |
+|---|---|---|---|---|
+| nb-whisper-tiny | 424 ms | 54 · 90 ms | +504 MiB | 8/1/6 · 7/1/7 |
+| nb-whisper-base | 881 ms | 65 · 82 ms | +614 MiB | 9/2/4 · 9/2/4 |
+| nb-whisper-small | 2 913 ms | 84 · 121 ms | +1 080 MiB | 11/0/4 · 11/0/4 |
+
+- **Guided (grammar-forced) mode loses:** 5, 6 and 6 right with 7, 7 and 6 wrong, the wrong picks at
+  a mean token p of 0.75–0.93, as sure as the right ones, so no threshold separates them. It also made
+  the one mix-up the command list forbids: "trekk tilbake" became "Til angrep." four times (p
+  0.86–0.90). Free mode's only attack/retreat mix-up scored 0.444 and would never fire.
+- **"retrett" is not heard:** no model wrote it on any of the nine free-mode tries, and nb-large in
+  the live app heard nothing on all three. Every wrong fire at 0.6 came from a "retrett" take; on the
+  other twelve takes no model fired a wrong command, and small got 11 of 12.
+- **Card ≠ processor again:** 5 of 45 takes came back with different words on the card; at 0.6 only
+  tiny changed (one right became nothing).
+- The results files are `benchmark/commands-no/command-bench-no-{cpu-20260925-193823 (free),
+  cpu-20260925-194059 (guided), gpu-20260925-203322}.json` (git-ignored, with the takes).
+
 ## Engines
 
 | engine | where | what |
