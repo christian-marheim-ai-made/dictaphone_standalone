@@ -52,10 +52,8 @@ runs every model except the one that wrote the transcript).
   is a second encoder pass); a detect-only request 26.3 s with the table, 12.9 s without (then only
   the top language comes back, no probabilities). nb-large: 32.3 s with the table; nb-medium: 18.1 s.
 - **Warm recognition on the GPU** (whisper-server, jfk.wav, 11 s of speech): 0.74 s on the RTX 3090
-  (measured 2026-09-23, before the ask-first GPU rule). Not re-measured through the app since.
-- **VRAM per resident:** not measured yet. The guard's estimate is weights × 1.1 + 700 MiB — 3 946 MiB
-  for each large model, 2 308 MiB for nb-medium; the READY line logs the real figure. Owed at the next
-  GPU go; the totals, and how the card is rented, are in [SPEC-CARD-RENTAL.md](SPEC-CARD-RENTAL.md) §2.
+  (measured 2026-09-23, before the ask-first GPU rule); 0.65 s on 2026-09-25 with the app's own decode
+  fields and the language table — the GPU section below.
 
 ### Measured (2026-09-25): the move to E:, and the literal model
 
@@ -77,6 +75,53 @@ runs every model except the one that wrote the transcript).
   ditt land kan gjøre for deg spør hva du kan gjøre for ditt land") and, like the other NB models,
   turns English speech into Norwegian when told NO. How literal it is on *Norwegian* speech is what
   the owner's corpus measures (SI-6).
+
+### Measured on the GPU (2026-09-25; RTX 3090, whisper.cpp 1.9.1 cuBLAS, flash attention on)
+
+The owner's go: *"see if the GPU is empty now, then you can run your model tests if you want to"*.
+The card held no model — only the desktop, at 4 334 MiB and 38 % busy (video playing). The run held
+llm-bootstrap's machine lock throughout and left the card at its baseline. Each whisper-server was
+started as the app starts it, and every request carried the app's own decode fields (beam 5, best-of
+5, VAD). Script and raw numbers: the session scratchpad (`gpu_measure.py`, `gpu_run/results.json`).
+
+| model | from | load | VRAM at READY | VRAM after serving | whisper.cpp's own buffers |
+|---|---|---|---|---|---|
+| large-v3 | C: NVMe | 4.3 s | 3 692 MiB | **4 234 MiB** | weights 3 094 MB; KV 84 + 252 + 8 MB; compute 202 MB |
+| nb-large | E: SSD | 12.1 s | 3 691 | **4 233** | the same shape |
+| nb-large-verbatim | E: SSD | 21.1 s | 3 691 | **4 240** | the same shape |
+| nb-medium | E: SSD | 5.8 s | 2 054 | **2 400** | weights 1 533 MB; KV 50 + 151 + 6 MB; compute 181 MB |
+| **large-v3 + nb-large together** | | | | **8 467 MiB (8.3 GiB)** | |
+
+- **The first request adds 350–550 MiB** per model, the same after an 11 s clip as after a 71 s one. So
+  the READY line, which measures before any request, undercounts a working model (REGISTER 29). Each
+  process also carries ≈ 220–230 MiB of CUDA context on top of whisper.cpp's own buffers.
+- **The guard's estimate is calibrated on these numbers:** `w + w/4 + 600` MiB, which gives 4 288 for a
+  large model and 2 427 for medium. The first estimate, `w + w/10 + 700`, was 290 MiB short for a
+  large model. A row pins the measured figures, and three mutants of the formula turn it red.
+- **Latency, warm, for 11 s of speech (jfk.wav):**
+  - large-v3, English with its language table: **0.65 s** (the first request after a load: 1.09 s);
+  - a detect-only language check: **0.20 s**;
+  - nb-large, Norwegian: **0.84 s** (first: 1.06 s);
+  - nb-medium: 0.57 s;
+  - a 71 s clip on large-v3: 3.3 s.
+
+  nb-large-verbatim took 2.4 s, but that was English speech forced to Norwegian (the wrong-language
+  case), so it is not its real speed.
+- **Load times** depend on what the file cache held: large-v3 4.3 s from C:, nb-large 12.1 s and the
+  verbatim model 21.1 s from E:. Either large model loaded again a minute or so later in 4.5 s.
+- **Through the app** (`dictaphone transcribe`, the GPU engine with residents):
+  - large-v3 was READY in 4 538 ms, logged `vram_used_mb=3705`, and served in 785 ms;
+  - nb-large was READY in 4 519 ms, logged 3 682, and served in 1 230 ms (its first request, with the
+    app's prompt).
+
+  So the guard, the spawn, the job object and the READY line all work on the real card.
+- **The proof carrier works on the real server.** Started with `--request-path /load-<id>`,
+  whisper-server answered `/load-<id>/health` with 200 and a bare `/health` with 404. llm-bootstrap's
+  own `end_on_proof` left it alone on a wrong proof, and ended it on the right one in 476 ms, with the
+  card back at its baseline (SPEC-CARD-RENTAL I-2, row 8b).
+- **The desktop's share varies.** Today it was 4 334 MiB (Chrome, two VLC players, Discord, Spotify,
+  Steam and more), against ≈ 650–820 MiB measured earlier in the week. That is why the guard reads free
+  VRAM rather than trusting a budget.
 
 ## Engines
 

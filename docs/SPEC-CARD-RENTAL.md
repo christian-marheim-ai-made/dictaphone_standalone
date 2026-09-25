@@ -6,8 +6,9 @@ feature, a turn that names several processes. It was read against `C:\Code\llm-b
 `coordinator.py`, `machine.py`, `holder.py`; `runner/cardlock.py`, `runner/diskread.py`,
 `runner/llamacpp.py`) and against this repo at the commit that adds this file (its parent is
 `bbc63b4`). It was checked by an independent read-only verifier; 18 findings, all folded in.
-Nothing here ran on the GPU: every VRAM figure is an estimate or an earlier measurement, and says
-which. The measurements are owed next turn (§2.3).
+The whisper figures in §1–§2 were measured on the card on 2026-09-25, under llm-bootstrap's machine
+lock (MODELS.md, "Measured on the GPU"). The command model's figures are still estimates, and say
+so.
 
 **Units:** VRAM in MiB, as `nvidia-smi` and the dictaphone's guard count it (the card is 24 576 MiB
 = 24 GiB). File sizes are in bytes, and disk rates in decimal MB/s.
@@ -55,12 +56,12 @@ model) live inside **one rental**. Nothing of it touches the card without one.
 
 ## 1. What the dictaphone puts on the card
 
-| process | binary + model | on the card when | off the card when | est. MiB |
+| process | binary + model | on the card when | off the card when | MiB (measured after serving) |
 |---|---|---|---|---|
-| EN resident, and the **language judge** | `whisper-server` + `ggml-large-v3.bin` | at app start (`DICTAPHONE_RESIDENT_WARM=1`, the default); otherwise the first English dictation **or the first Norwegian one**, because large-v3 checks every Norwegian recording's language (`DICTAPHONE_LANGUAGE_CHECK=0` turns that off) | idle 20 min (`DICTAPHONE_RESIDENT_IDLE_MINS`), the owner's unload, app exit | 3 946 |
-| NO/NN resident | `whisper-server` + `nb-whisper-large.bin` | at app start (default); otherwise the first Norwegian dictation | same | 3 946 |
-| compare models | `whisper-server` + `nb-whisper-medium.bin` **and** `whisper-server` + `nb-whisper-large-verbatim.bin` | the owner presses Compare. The page sends `{}`, which means every model except the one that wrote the transcript | same (so each stays 20 min after a Compare) | 2 308 + 3 946 |
-| command model *(new, owner 09-25)* | `llama-server` + a small instruct GGUF | a transcript is sent to be turned into commands | idle timeout, app exit | ≈ 3 600–6 300 (§2.1) |
+| EN resident, and the **language judge** | `whisper-server` + `ggml-large-v3.bin` | at app start (`DICTAPHONE_RESIDENT_WARM=1`, the default); otherwise the first English dictation **or the first Norwegian one**, because large-v3 checks every Norwegian recording's language (`DICTAPHONE_LANGUAGE_CHECK=0` turns that off) | idle 20 min (`DICTAPHONE_RESIDENT_IDLE_MINS`), the owner's unload, app exit | 4 234 |
+| NO/NN resident | `whisper-server` + `nb-whisper-large.bin` | at app start (default); otherwise the first Norwegian dictation | same | 4 233 |
+| compare models | `whisper-server` + `nb-whisper-medium.bin` **and** `whisper-server` + `nb-whisper-large-verbatim.bin` | the owner presses Compare. The page sends `{}`, which means every model except the one that wrote the transcript | same (so each stays 20 min after a Compare) | 2 400 + 4 240 |
+| command model *(new, owner 09-25)* | `llama-server` + a small instruct GGUF | a transcript is sent to be turned into commands | idle timeout, app exit | ≈ 3 600–6 300 (an estimate, §2.1) |
 
 - `whisper-server` holds exactly one model, so N models means N processes and N CUDA contexts.
   That makes **up to five processes** in one rental, and the turn has to name them all.
@@ -75,30 +76,34 @@ is a resident that is budgeted and named.
 
 ## 2. VRAM — the answer to "what would the total cost be?"
 
-### 2.1 Per process (estimates)
+### 2.1 Per process — measured on the card, estimated where not
 
-The guard's whisper estimate is `w + w/10 + 700` MiB, with w = ⌊bytes / 1 048 576⌋
-(`ResidentSettings::vram_estimate_mb`). The 700 MiB for the CUDA context and whisper.cpp's buffers
-is RECALL-level, and may be low for the large models: they carry KV caches, encoder buffers and a
-CUDA context each. The READY line logs the real figure, which will calibrate it next turn.
+The whisper figures were measured on the RTX 3090 on 2026-09-25 (whisper.cpp 1.9.1 cuBLAS, flash
+attention on), each once the model had served requests. MODELS.md "Measured on the GPU" has the load
+times, the latencies and whisper.cpp's own buffer breakdown.
 
-| model | file | estimate (MiB) | status |
-|---|---|---|---|
-| large-v3 (EN, and the language judge) | 3 095 033 483 B | **3 946** | on disk, C: |
-| nb-large (NO/NN) | 3 095 033 483 B | **3 946** | on disk, E: |
-| nb-large-verbatim (compare) | 3 095 033 483 B | **3 946** | on disk, E: (downloaded 2026-09-25) |
-| nb-medium (compare) | 1 533 763 076 B | **2 308** | on disk, E: |
-| nb-large **q5_0** (lever) | ≈ 1.08 GB listed | ≈ 1 830 | not downloaded; accuracy unmeasured |
-| large-v3-**turbo** (lever, EN) | ≈ 1.6 GB (RECALL) | ≈ 2 400 | not downloaded; its multilingual encoder should still judge the language (unmeasured) |
-| command model, 3–4B instruct Q4_K_M | ≈ 2.5 GB | ≈ 3 600–4 000 | RECALL arithmetic, see below |
-| command model, 7–8B instruct Q4_K_M | ≈ 5.0 GB | ≈ 5 900–6 300 | RECALL arithmetic, see below |
+A model's first request adds 350–550 MiB to what it holds at READY (REGISTER 29), so the
+after-serving figure is the one to budget with. The guard's estimate is calibrated on it:
+`w + w/4 + 600` MiB, with w = ⌊bytes / 1 048 576⌋ (`vram_estimate_for`).
+
+| model | file | measured (MiB) | the guard's estimate | status |
+|---|---|---|---|---|
+| large-v3 (EN, and the language judge) | 3 095 033 483 B | **4 234** | 4 288 | on disk, C: |
+| nb-large (NO/NN) | 3 095 033 483 B | **4 233** | 4 288 | on disk, E: |
+| nb-large-verbatim (compare) | 3 095 033 483 B | **4 240** | 4 288 | on disk, E: (downloaded 2026-09-25) |
+| nb-medium (compare) | 1 533 763 076 B | **2 400** | 2 427 | on disk, E: |
+| nb-large **q5_0** (lever) | ≈ 1.08 GB listed | — | ≈ 1 890 | not downloaded; accuracy unmeasured |
+| large-v3-**turbo** (lever, EN) | ≈ 1.6 GB (RECALL) | — | ≈ 2 540 | not downloaded; its multilingual encoder should still judge the language (unmeasured) |
+| command model, 3–4B instruct Q4_K_M | ≈ 2.5 GB | — | ≈ 3 600–4 000 | RECALL arithmetic, see below |
+| command model, 7–8B instruct Q4_K_M | ≈ 5.0 GB | — | ≈ 5 900–6 300 | RECALL arithmetic, see below |
 
 **How the command-model figure is made.** It is the weights, plus the KV cache at a 4 096-token
-context in f16 (2 × 36 layers × 8 KV heads × 128 × 2 B × 4 096 = 576 MiB, for a Qwen3-class
-model), plus 300–500 MiB of compute buffers, plus 300–500 MiB of CUDA context.
+context in f16 (2 × 36 layers × 8 KV heads × 128 × 2 B × 4 096 = 576 MiB, for a Qwen3-class model),
+plus 300–500 MiB of compute buffers, plus a CUDA context. The context measured ≈ 220–230 MiB per
+whisper-server on this card.
 
-The whisper formula does **not** fit a llama model. For 2.5 GB and 5.0 GB files it gives 3 322 and
-5 944 MiB, so the budget needs a per-kind estimate (D-2).
+The whisper formula is **not** a llama estimate: a llama model's KV cache grows with its context.
+So the budget needs a per-kind estimate (D-2).
 
 No small instruct model is on this machine. `D:\CodingModels` holds only coding models of 10.4–18.6
 GB (9.7–17.3 GiB; listed 2026-09-25). A command model means a download, and that is the owner's
@@ -108,41 +113,52 @@ call.
 
 | what is loaded | MiB | ≈ GiB |
 |---|---|---|
-| **Dictation ready in both languages** (large-v3 + nb-large) | **7 892** | **7.7** |
-| … + a 3–4B command model | 11 500–11 900 | 11.2–11.6 |
-| … + a 7–8B command model | **13 800–14 200** | **13.5–13.9** |
-| … + both compare models, after a Compare (7–8B command model) | 20 050–20 450 | 19.6–20.0 |
-| q5_0 NB + turbo EN + a 7–8B command model (only if the owner's corpus says accuracy holds) | 10 100–10 500 | 9.9–10.3 |
+| **Dictation ready in both languages** (large-v3 + nb-large, after serving) | **8 467, measured** | **8.3** |
+| … + a 3–4B command model | 12 070–12 470 | 11.8–12.2 |
+| … + a 7–8B command model | **14 370–14 770** | **14.0–14.4** |
+| … + both compare models, after a Compare (7–8B command model) | 21 010–21 410 | 20.5–20.9 |
+| q5_0 NB + turbo EN + a 7–8B command model (estimates; only if the owner's corpus says accuracy holds) | 10 330–10 730 | 10.1–10.5 |
 
-**Room on the card: ≈ 21 700 MiB (≈ 21.2 GiB).** That is 24 576 MiB, minus the idle desktop (≈ 650–820
-MiB), minus the dictaphone's 2 048 MiB reserve. The desktop figure was measured 2026-09-19..24 and
-recorded in the GPU-rule notes; it was not re-measured today, because the card was the owner's this
-turn.
+**Room on the card** is 24 576 MiB, minus the desktop, minus the dictaphone's 2 048 MiB reserve. The
+desktop's share moves:
 
-Everything fits, compare included, but only just. The budget has **no priority order**: it refuses
-whichever start finds too little free memory (`GpuBudget::reserve`). Compare models stay for the idle
-timeout, so right after a Compare it is the *command model* that gets turned away. D-13 proposes
-unloading compare models when their comparison ends.
+| when | desktop | room |
+|---|---|---|
+| a quiet desktop, earlier in the week | ≈ 650–820 MiB | ≈ 21.2–21.4 GiB |
+| 2026-09-25 (Chrome, two VLC players, Discord, Spotify and Steam open) | **4 334 MiB** | ≈ 17.8 GiB |
+
+Both languages plus a 7–8B command model fit either way. The compare models on top fit only on a
+quiet desktop. That the desktop alone can take 4 GiB is why the guard reads free VRAM instead of
+trusting a fixed budget (rule 7, the card's truth).
+
+The budget has **no priority order**: it refuses whichever start finds too little free memory
+(`GpuBudget::reserve`). Compare models stay for the idle timeout, so right after a Compare it is the
+*command model* that gets turned away. D-13 proposes unloading compare models when their comparison
+ends.
 
 The reserve stays inside a rental. It is the share of the card's users that nothing coordinates:
 the desktop, a browser, and **the game** once dictation runs in-game. The game's own footprint is
 unmeasured.
 
 **Beside a coding model: never.** The coding models on this card measured ≈ 19 169 MiB (27B, ctx
-32 768) and ≈ 21 086 MiB (32B, ctx 16 384) on 2026-09-19. With the desktop that leaves about 2.5–4.5
-GiB, which is not enough even for one large whisper resident plus the reserve (3 946 + 2 048 = 5 994
-MiB). So the all-or-nothing rental is also what the
-arithmetic says: while a coding model rents the card, the dictaphone dictates without it (§5).
+32 768) and ≈ 21 086 MiB (32B, ctx 16 384) on 2026-09-19. Even with a quiet desktop that leaves
+about 2.5–4.5 GiB, which is not enough for one large whisper resident plus the reserve
+(4 234 + 2 048 = 6 282 MiB). So the all-or-nothing rental is also what the arithmetic says: while a
+coding model rents the card, the dictaphone dictates without it (§5).
 
-### 2.3 Owed next turn (when the owner frees the card)
+### 2.3 Measured 2026-09-25
 
-- VRAM at READY for large-v3 alone, for nb-large alone, then for both together, compared with the
-  estimates.
-- Warm latency.
-- The load time from E: against C:.
+The owner's go came the same day; MODELS.md "Measured on the GPU" has the full record. In short:
 
-Disk reads were measured today, past the cache, with llm-bootstrap's `runner/diskread.py` (a
-non-default call: 256 MiB stretches, a 10 s limit):
+- **Load:** 4.3 s for large-v3 from C:, 12.1 s for nb-large from E:, and 4.5 s for either when
+  loaded again.
+- **Warm latency** for 11 s of speech: 0.65 s in English (with the language table), 0.84 s in
+  Norwegian, 0.20 s for the language check.
+- **Both residents together:** 8 467 MiB.
+- **After every stop** the card came back to its baseline.
+
+Disk reads, past the cache (llm-bootstrap's `runner/diskread.py`, a non-default call: 256 MiB
+stretches, a 10 s limit):
 
 | file | disk | MB/s |
 |---|---|---|
@@ -277,6 +293,11 @@ argument: it moves every route under the prefix, so `/load-k3x9m2p7/health` and
 `/load-k3x9m2p7/inference` work and `/health` does not. The command line then contains
 `load-k3x9m2p7`, and the proof matches.
 
+**Proven on the real server on 2026-09-25.** whisper-server 1.9.1 was started with
+`--request-path /load-<id>`. It answered `/load-<id>/health` with 200 and a bare `/health` with
+404. `machine.py`'s own `end_on_proof` left it alone on a wrong proof, and ended it on the right one
+in 476 ms, with the card back at its baseline.
+
 *Wording to change:* GUIDE rule 9, the coordinator's README and `machine.py`'s docstring each name
 `--alias` as *the* carrier of the proof. Make them say "a string on the command line — llama-server
 carries it as `--alias`, whisper-server as `--request-path /load-…`".
@@ -369,7 +390,7 @@ lifetime without asking again. Nothing to ask.
 | D-10 | **Ports** from the registry, one per model server, heartbeated, and given back when the server stops. |
 | D-11 | **The GPU is reached only through a resident.** A failed resident falls back to the CPU engine, and `run.ps1 -PerRun` uses the CPU engine (REGISTER 28). Any exit before READY is a failed start, whatever its status (whisper-server exits 0 on a bad argument). |
 | D-12 | **Visible.** The Engines panel shows the rental: "card: ours, turn t-0042-k3x9, since 10:41 — 2 models", "card: rented by writer-app for demo-7b — dictating on the CPU", "coordinator unreachable since 10:44 — keeping our turn". The log gets one line per rental edge: asked, granted, refused (held by X), named, reclaimed, released. |
-| D-13 | **Compare models unload when their comparison ends**, instead of staying the 20 idle minutes. After a Compare, 6 254 MiB of compare models would otherwise push out the command model (§2.2). The price: the next Compare reloads them, from E: about 5 s of disk for nb-medium and 9–16 s for the verbatim model, plus the GPU load (to be measured). |
+| D-13 | **Compare models unload when their comparison ends**, instead of staying the 20 idle minutes. After a Compare, 6 254 MiB of compare models would otherwise push out the command model (§2.2). The price: the next Compare reloads them. Measured from E: 5.8 s for nb-medium and 21.1 s for the verbatim model, with whatever the file cache held. |
 
 **The command model** runs inside the same rental: a `llama-server` started by the dictaphone and
 named on its turn like a whisper-server.
@@ -379,7 +400,7 @@ makes two actors on one card, which rule 6 forbids in normal mode, unless the se
 the dictaphone's turn, and nothing in the contract does that. The choice stays open if the owner
 wants every LLM to go through the llm-bootstrap server.
 
-## 5. What the owner will see, and the one question
+## 5. What the owner will see, and two decisions
 
 **Use case:** the owner is coding with a local model that rents the card (about 19–21 GiB) and
 presses push-to-talk to dictate a note.
@@ -396,16 +417,17 @@ presses push-to-talk to dictate a note.
     is not caught.
 
   The page says *"the card is rented by <app> for <model> — transcribed on the CPU"*. Nothing waits
-  and nothing is lost. The GPU is used again for the next dictation once the card is free.
+  and nothing is lost. The GPU is used again for the next dictation once the card is free. For
+  comparison, on the GPU the same dictation comes back in about 0.65 s in English, or about 1.05 s
+  in Norwegian (0.84 s plus the 0.20 s check), measured 2026-09-25.
 - **Proposal B, wait for the card:** the recording stays queued until the card is free. That may be
   minutes or hours, so a note dictated for right now arrives late.
 
 **Recommended: A.** **Question: while another app rents the card, should push-to-talk transcribe on
 the CPU meanwhile — yes or no?**
 
-**A parameter, decided after next turn's measurement (not a question yet).** While the dictaphone
-holds the card, **no other app can get it**, even if the dictaphone uses 8 of 24 GiB. Two settings
-decide how long it holds:
+**A second decision, now with numbers.** While the dictaphone holds the card, **no other app can get
+it**, even if the dictaphone uses 8 of 24 GiB. Two settings decide how long it holds:
 
 - **Residents load when the app starts** (`DICTAPHONE_RESIDENT_WARM=1`, the default). Under the
   rule, that means the dictaphone rents the card the moment it launches.
@@ -413,8 +435,16 @@ decide how long it holds:
   avoid squatting VRAM. It now means "how long the dictaphone keeps the card after you stop
   talking".
 
-Once the real reload time from E: is measured, both become a trade. A short hold makes reloads cheap
-and frees the card sooner; a long hold makes the next dictation instant.
+**Measured 2026-09-25:** a large model reloads in 4.3–12.1 s, or 4.5 s while its file is still in
+the RAM cache. The first dictation after a reload then takes about 1.1 s instead of 0.65 s. So the
+trade is:
+
+- **a short hold** (say 5 min) frees the card for other apps soon after you stop talking, and the
+  next dictation after a pause waits 5–12 s for the model;
+- **a long hold** (today's 20 min) keeps every dictation instant, and blocks other apps for 20 min
+  after the last one.
+
+**Recommended:** 5 min, and no load at app start (load at the first push-to-talk).
 
 ## 6. Acceptance — how both sides prove it
 
@@ -451,6 +481,8 @@ The rows:
    - (a) the route prefix: `/load-<id>/health` answers and `/health` does not;
    - (b) ending on proof: `machine.py`'s `end_on_proof(pid, "load-<id>")`, called on a stand-in the
      row started, ends it, and leaves a stand-in without the proof alone (or I-6b's mode, if built).
+     Done by hand on 2026-09-25 against a real whisper-server (I-2); the row makes it repeatable
+     without the card.
 9. A stalled reaper stops the beats (D-3); a live reaper with a long load keeps them.
 
 ## 7. Not asked

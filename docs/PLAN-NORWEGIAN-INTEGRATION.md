@@ -269,6 +269,7 @@ The owner confirms this scoping with one yes/no in the 2026-09-23 report.
 | Move the two NB models, 4.6 GB, from D: to the E: SSD? | "Yes" | Done 2026-09-25: each copy sha256-verified on E:, the D: originals to the Recycle Bin; `run.ps1` points at `E:\dictaphone\models`; REGISTER 16 closed, with a finding — D:'s sequential speed (54–62 MB/s during the copy) was not what made the loads take up to 14.4 minutes |
 | May the dictaphone keep two models on the card at once (SI-4)? | "Yes, what would the total VRAM cost be for this? We'd quicky load an additional translation model as well to translate our text into executable commands" | SI-4 confirmed. New: a **command model** (text → executable commands) inside the same rental — slice S10. The VRAM answer is [SPEC-CARD-RENTAL.md](SPEC-CARD-RENTAL.md) §2: 7 892 MiB (≈ 7.7 GiB) with both languages ready, ≈ 13.5–13.9 GiB with a 7–8B command model, room ≈ 21.2 GiB (estimates, measured at the next GPU go) |
 | Download the literal NB-Whisper variant, about 3.1 GB (SI-6)? | "Sounds like yes, go." | `nb-whisper-large-verbatim.bin` (pinned `9e28cb1f…`, sha256 = upstream) on E:, configured as a compare model; it writes lower-case without punctuation (MODELS.md) |
+| GPU, later the same day | "see if the GPU is empty now, then you can run your model tests if you want to" | Checked first: no model on the card, only the desktop (4 334 MiB). Measured under llm-bootstrap's machine lock (MODELS.md, "Measured on the GPU"): both residents together **8 467 MiB** after serving; warm 0.65 s English, 0.84 s Norwegian, 0.20 s for the language check; the guard's estimate recalibrated to `w + w/4 + 600`; the app's GPU path and the spec's proof carrier proven on the real card; the card left at its baseline |
 | — | "In addition, i want you to write up the specs that you need for the infrastructure. It currently noted that the multi-model at once is not supported today so it is the next feature being implemented" | [SPEC-CARD-RENTAL.md](SPEC-CARD-RENTAL.md): what the dictaphone needs from llm-bootstrap's coordinator (a turn that names several processes; the proof kept a substring of the command line; the machine lock written into the contract) and what it does on its side — slice S9 |
 
 **The card-rental rule (owner, 2026-09-25, given in the llm-bootstrap session), verbatim:** "No, the
@@ -454,3 +455,17 @@ What was wrong, and what changed (every fix has a row, and every row a mutant th
 
 Registered, not fixed: REGISTER 23 (load progress in MB), 26 (a take lost when its WAV cannot be
 written), 27 (clock times in the bench).
+
+### GPU measurement (2026-09-25, the owner's go)
+
+The first measurement on the card since the ask-first rule; MODELS.md "Measured on the GPU" has the
+table. What it changed:
+
+- **The estimate.** `w + w/10 + 700` was 290 MiB short of a large model's working footprint. It is now
+  `w + w/4 + 600`, pinned by `the_estimate_covers_the_footprints_measured_on_the_card`, and three
+  formula mutants turn that row red. The two resident rows that quoted the old constant for an empty
+  fake model now say ≈600.
+- **The READY line** undercounts a working model by 350–550 MiB (REGISTER 29).
+- **The spec's premises**, proven on the real card: whisper-server takes `--request-path /load-<id>`,
+  and llm-bootstrap's own `end_on_proof` ends it on that proof and leaves it alone on a wrong one.
+- **The app's own GPU path works:** guard, spawn, job object, READY and served.

@@ -73,13 +73,23 @@ impl ResidentSettings {
         self.server_binary.parent().map(|d| d.join("ggml-cuda.dll").exists()).unwrap_or(false)
     }
 
-    /// VRAM a resident of this model is expected to take: the weights plus the CUDA context and
-    /// compute buffers. A first estimate (RECALL-level: weights ×1.1 + 700 MB); the READY line logs
-    /// the measured figure, which is what this should be calibrated against.
+    /// VRAM a resident of this model is expected to take, in MiB: the weights plus the CUDA
+    /// context, KV caches and compute buffers (see [`vram_estimate_for`]). A model file that cannot
+    /// be read counts as 3 000 MiB of weights.
     pub fn vram_estimate_mb(&self) -> u64 {
-        let weights = std::fs::metadata(&self.model).map(|m| m.len() / (1024 * 1024)).unwrap_or(3_000);
-        weights + weights / 10 + 700
+        vram_estimate_for(std::fs::metadata(&self.model).map(|m| m.len()).unwrap_or(3_000 * 1024 * 1024))
     }
+}
+
+/// The VRAM (MiB) a whisper-server resident takes once it has served requests, for a model file of
+/// `model_bytes`: weights `w` (MiB) + `w/4` + 600. Calibrated on the RTX 3090 on 2026-09-25
+/// (whisper.cpp 1.9.1 cuBLAS, flash attention on): large-v3-shaped models (w = 2 951) measured
+/// 4 233–4 240 MiB, nb-medium (w = 1 462) 2 400 MiB; the formula gives 4 288 and 2 427. The READY
+/// line sees 350–550 MiB less, because the first request adds it (REGISTER 29). The first estimate,
+/// `w + w/10 + 700`, was 290 MiB short for a large model.
+pub fn vram_estimate_for(model_bytes: u64) -> u64 {
+    let w = model_bytes / (1024 * 1024);
+    w + w / 4 + 600
 }
 
 /// Free VRAM, as far as the app can tell. `None` = unknown, which is treated as NO room.
@@ -1060,7 +1070,26 @@ mod tests {
             vram_reserve_mb: 0,
             language_check: false,
         };
-        assert_eq!(s.vram_estimate_mb(), 10 + 1 + 700);
+        assert_eq!(s.vram_estimate_mb(), 10 + 2 + 600);
         assert!(!s.uses_gpu(), "no ggml-cuda.dll next to the binary");
+    }
+
+    #[test]
+    fn the_estimate_covers_the_footprints_measured_on_the_card() {
+        // (model, file bytes, MiB the resident took on the RTX 3090 after serving requests, 2026-09-25)
+        let measured = [
+            ("large-v3", 3_095_033_483_u64, 4_234_u64),
+            ("nb-large", 3_095_033_483, 4_233),
+            ("nb-large-verbatim", 3_095_033_483, 4_240),
+            ("nb-medium", 1_533_763_076, 2_400),
+        ];
+        for (model, bytes, took) in measured {
+            let estimate = vram_estimate_for(bytes);
+            assert!(estimate >= took, "{model}: the estimate {estimate} MiB is below the measured {took} MiB");
+            assert!(
+                estimate <= took + took / 20,
+                "{model}: the estimate {estimate} MiB is more than 5 % above the measured {took} MiB"
+            );
+        }
     }
 }

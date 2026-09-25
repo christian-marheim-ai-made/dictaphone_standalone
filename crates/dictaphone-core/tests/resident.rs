@@ -181,7 +181,7 @@ fn with_no_room_on_the_gpu_it_refuses_with_the_numbers_and_starts_nothing() {
     let server = gpu_looking_server(&rig);
     let r = resident(&rig, &server, None, Arc::new(FixedVram(Some(1_000))));
     let err = r.transcribe(&rig.wav, &opts(&rig, Lang::En)).unwrap_err().to_string();
-    assert!(err.contains("no room on the GPU: 1000 MB free, needs ≈700 MB plus the 2048 MB reserve"), "{err}");
+    assert!(err.contains("no room on the GPU: 1000 MB free, needs ≈600 MB plus the 2048 MB reserve"), "{err}");
     assert_eq!(r.status().phase, Phase::Refused);
     assert_eq!(starts(&rig), 0, "no server was started");
 
@@ -196,7 +196,7 @@ fn with_no_room_on_the_gpu_it_refuses_with_the_numbers_and_starts_nothing() {
     r.transcribe(&rig.wav, &opts(&rig, Lang::En)).unwrap();
     let s = r.status();
     assert_eq!((s.phase, s.device), (Phase::Ready, "gpu"));
-    assert_eq!(s.vram_estimate_mb, Some(700));
+    assert_eq!(s.vram_estimate_mb, Some(600));
     assert_eq!(s.vram_used_mb, Some(0), "a fixed probe measures no change");
 }
 
@@ -421,7 +421,7 @@ fn starts_at_the_same_time_cannot_both_pass_the_gpu_guard() {
     use dictaphone_core::engine::resident::GpuBudget;
     let a_rig = rig("load_ms=1500\n");
     let b_rig = rig("load_ms=1500\n");
-    // 3000 MB free; each needs ≈700 MB plus the 2048 MB reserve — one fits, two do not.
+    // 3000 MB free; each needs ≈600 MB plus the 2048 MB reserve — one fits, two do not.
     let budget = GpuBudget::new(Arc::new(FixedVram(Some(3000))));
     let make = |rig: &Rig| {
         let server = gpu_looking_server(rig);

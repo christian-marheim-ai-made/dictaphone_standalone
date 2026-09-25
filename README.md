@@ -217,8 +217,9 @@ cargo build
 cargo test -p dictaphone-core trades_fixture_real_engine -- --ignored
 ```
 
-Status 2026-09-24 (RTX 3090 machine, whisper.cpp 1.9.1; every check on the CPU-only engine or on
-fakes, never the GPU): `cargo test --workspace` = 124 unit rows + 1 ignored (the real-engine
+Status 2026-09-25 (RTX 3090 machine, whisper.cpp 1.9.1; the suite runs on the CPU-only engine or on
+fakes, never the GPU; the card itself was measured once, with the owner's go — docs/MODELS.md
+"Measured on the GPU"): `cargo test --workspace` = 125 unit rows + 1 ignored (the real-engine
 fixture), 17 resident-engine rows against `fake-whisper-server`, 1 HTTP contract test and 1 doc
 example; `cargo clippy --workspace --all-targets` clean.
 
