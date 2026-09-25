@@ -45,6 +45,9 @@ const state = {
   saveTimers: {},
   paused: false,
   levels: [],
+  // The open recording script (GET /api/script), or null: while one is open, every recording is
+  // saved as its current line's take. The backend decides everything; this only renders it.
+  script: null,
   markers: [],
   // Dictation language for the NEXT recording/import (each recording keeps its own).
   language: "en",
@@ -204,6 +207,13 @@ async function stopRecording() {
   try {
     const r = await api("/api/record/stop", { method: "POST" });
     resetRecordUI();
+    // With a script open the recording is the current line's take: save it and stay in the flow
+    // (the review panel would pull the eye away from the next line).
+    if (r && r.id && state.script && state.script.current) {
+      await takeScriptLine(r.id);
+      await refreshList();
+      return;
+    }
     await refreshList();
     if (r && r.id) openRecording(r.id);
   } catch (e) { toast("Stop failed: " + e.message); resetRecordUI(); }
@@ -971,6 +981,8 @@ function onKey(e) {
   if (e.key === "r" || e.key === "R") { e.preventDefault(); state.recording ? stopRecording() : startRecording(); }
   else if ((e.key === "p" || e.key === "P") && state.recording) { e.preventDefault(); togglePause(); }
   else if (e.key === "l" || e.key === "L") { e.preventDefault(); cycleLanguage(); }
+  else if ((e.key === "b" || e.key === "B") && state.script && !state.recording) { e.preventDefault(); scriptGoto(-1); }
+  else if ((e.key === "s" || e.key === "S") && state.script && !state.recording) { e.preventDefault(); scriptGoto(+1); }
   else if (e.key === "Escape") {
     if (state.recording) cancelRecording();
     else { $("review-panel").classList.add("hidden"); state.currentId = null; state.currentDetail = null; }
@@ -979,6 +991,108 @@ function onKey(e) {
   else if (e.key === "2") switchTab("verbatim");
   else if (e.key === "3") switchTab("editorial");
   else if (e.key === "4") switchTab("models");
+}
+
+// ---- recording script (the voice-command bench) ------------------------------
+// The backend (dictaphone-core `script`) decides which line is next, what the clip is called and
+// where the take goes; the page renders its state and says which recording was the take.
+
+async function loadScripts() {
+  try {
+    const files = await api("/api/script/files");
+    const sel = $("script-select");
+    sel.innerHTML = "";
+    $("script-panel").classList.toggle("hidden", files.length === 0);
+    files.forEach((f) => {
+      const o = document.createElement("option");
+      o.value = f.name;
+      o.textContent = f.name + " — " + f.lines + " lines, saved to " + f.corpus;
+      sel.appendChild(o);
+    });
+    renderScript((await api("/api/script")).script);
+  } catch (e) { toast("Could not list the recording scripts: " + e.message); }
+}
+
+async function openScript() {
+  const name = $("script-select").value;
+  if (!name) return;
+  try {
+    const r = await api("/api/script/open", { method: "POST", body: JSON.stringify({ name }) });
+    renderScript(r.script);
+    if (r.script && r.script.language) setLanguage(r.script.language, true);
+    $("script-panel").open = true;
+  } catch (e) { toast("Could not open the script: " + e.message); }
+}
+
+async function closeScript() {
+  try { await api("/api/script/close", { method: "POST" }); } catch (_) {}
+  renderScript(null);
+}
+
+async function scriptGoto(delta) {
+  if (!state.script || state.recording) return;
+  const index = Math.max(0, Math.min(state.script.total, state.script.index + delta));
+  try {
+    const r = await api("/api/script/goto", { method: "POST", body: JSON.stringify({ index }) });
+    renderScript(r.script);
+  } catch (e) { toast(e.message); }
+}
+
+function renderScript(s) {
+  state.script = s;
+  const on = !!s;
+  $("script-body").classList.toggle("hidden", !on);
+  $("script-close-btn").classList.toggle("hidden", !on);
+  $("script-open-btn").classList.toggle("hidden", on);
+  $("script-select").disabled = on;
+  $("script-hint").classList.toggle("hidden", !on);
+  if (!on) { $("script-last").textContent = ""; return; }
+  if (s.current) {
+    $("script-progress").textContent =
+      "Line " + (s.index + 1) + " of " + s.total + " · " + s.saved + " saved · into " + s.corpus;
+    $("script-guidance").textContent = s.current.guidance;
+    $("script-text").textContent = s.current.text;
+    $("script-hint").textContent =
+      "Script: your next recording is saved as " + s.current.clip + ". R = record / stop, B = redo previous, S = skip.";
+  } else {
+    $("script-progress").textContent = "All " + s.total + " lines passed · " + s.saved + " saved in " + s.corpus;
+    $("script-guidance").textContent = "";
+    $("script-text").textContent = "✓ Done";
+    $("script-hint").textContent = "Script done: B redoes the last line; Close script to record normally again.";
+  }
+  $("script-back-btn").disabled = s.index === 0;
+  $("script-skip-btn").disabled = !s.current;
+}
+
+async function takeScriptLine(id) {
+  try {
+    const r = await api("/api/script/take", { method: "POST", body: JSON.stringify({ recording_id: id }) });
+    renderScript(r.script);
+    const take = r.script && r.script.last;
+    if (take) {
+      showTake(take, null);
+      pollTake(id, take);
+    }
+  } catch (e) { toast("The take was not saved: " + e.message); }
+}
+
+function showTake(take, heard) {
+  $("script-last").textContent = take.clip + " saved (“" + take.text + "”)" +
+    (heard === null ? " · transcribing…" : " · heard: “" + heard + "”");
+}
+
+// What the model heard for the last take, once it is transcribed: the quick check that the take is
+// usable (B redoes it). Stops when a newer take replaces it, or after ~30 s.
+async function pollTake(id, take) {
+  for (let i = 0; i < 60; i++) {
+    await new Promise((res) => setTimeout(res, 500));
+    if (!state.script || !state.script.last || state.script.last.recording_id !== id) return;
+    try {
+      const d = await api("/api/recordings/" + id);
+      if (d.raw_text != null) { showTake(take, d.raw_text.trim()); return; }
+      if (d.meta && d.meta.state === "failed") { showTake(take, "(transcription failed)"); return; }
+    } catch (_) {}
+  }
 }
 
 // ---- wiring ----------------------------------------------------------------
@@ -1017,8 +1131,14 @@ function init() {
   // While the engines panel is open, keep its states fresh (a model loading takes a while).
   setInterval(() => { if ($("engines-panel").open) refreshEngines(); }, 3000);
 
+  $("script-open-btn").onclick = openScript;
+  $("script-close-btn").onclick = closeScript;
+  $("script-back-btn").onclick = () => scriptGoto(-1);
+  $("script-skip-btn").onclick = () => scriptGoto(+1);
+
   loadStatus();
   loadDevices();
+  loadScripts();
   refreshList();
   loadMemory();
   setInterval(refreshList, 1500);

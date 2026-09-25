@@ -22,6 +22,8 @@
 //! | `DICTAPHONE_RESIDENT_WARM` | load the models that serve a language when the app starts (1; 0 = on first use) |
 //! | `DICTAPHONE_LANGUAGE_CHECK` | ask the model serving English which language a recording is spoken in — the wrong-language flag (1; 0 = off) |
 //! | `DICTAPHONE_CLIPBOARD` | copy approved text to the clipboard (1; 0 = the approved file only) |
+//! | `DICTAPHONE_SCRIPTS` | the folder of recording scripts the page's script panel offers (`record-*.txt`, `bench-prompts-*.txt`; none = no panel) |
+//! | `DICTAPHONE_BENCH` | where a script's takes are saved, one corpus folder per script (none = no panel) |
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -71,6 +73,11 @@ pub struct Config {
     /// approved file is the only handoff — tests and headless consumers must never overwrite the
     /// user's clipboard.
     pub clipboard: bool,
+    /// The recording scripts the page's script panel offers (`DICTAPHONE_SCRIPTS`; see
+    /// [`crate::script`]). `None` with `bench_dir` `None` = no script panel.
+    pub scripts_dir: Option<PathBuf>,
+    /// Where a script's takes are saved, one corpus folder per script (`DICTAPHONE_BENCH`).
+    pub bench_dir: Option<PathBuf>,
 }
 
 #[derive(Clone, Debug)]
@@ -187,6 +194,8 @@ impl Config {
             language: default_language(),
             engine,
             clipboard: env_u64("DICTAPHONE_CLIPBOARD", 1) != 0,
+            scripts_dir: std::env::var_os("DICTAPHONE_SCRIPTS").map(PathBuf::from),
+            bench_dir: std::env::var_os("DICTAPHONE_BENCH").map(PathBuf::from),
         }
     }
 

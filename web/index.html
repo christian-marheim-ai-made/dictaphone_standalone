@@ -34,7 +34,28 @@
       <div id="meter" class="meter hidden"><div id="meter-fill"></div></div>
     </div>
     <p class="hint" id="record-hint">Pick an input and hit Record. Speak a thought; pauses and silence are handled for you.</p>
+    <p class="hint script-hint hidden" id="script-hint"></p>
   </section>
+
+  <!-- Recording script: one line at a time; each recording is that line's take -->
+  <details id="script-panel" class="panel hidden">
+    <summary>Recording script — say each line; each recording is saved as that line's take</summary>
+    <div class="script-open-row">
+      <select id="script-select" title="a recording script"></select>
+      <button id="script-open-btn" class="btn">Open</button>
+      <button id="script-close-btn" class="btn btn-ghost hidden">Close script</button>
+    </div>
+    <div id="script-body" class="script-body hidden">
+      <p id="script-progress" class="hint"></p>
+      <p id="script-guidance" class="script-guidance"></p>
+      <p id="script-text" class="script-text"></p>
+      <div class="script-controls">
+        <button id="script-back-btn" class="btn btn-ghost" title="record the previous line again">↶ Redo previous (B)</button>
+        <button id="script-skip-btn" class="btn btn-ghost" title="leave this line without a take">Skip (S)</button>
+      </div>
+      <p id="script-last" class="hint"></p>
+    </div>
+  </details>
 
   <details id="memory-panel" class="panel">
     <summary>Personal memory — glossary &amp; learned corrections</summary>

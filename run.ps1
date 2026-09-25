@@ -61,6 +61,10 @@ $env:DICTAPHONE_MODEL_NO = 'nb-large'
 $env:DICTAPHONE_MODEL_NN = 'nb-large'
 $env:DICTAPHONE_VAD_MODEL = Join-Path $root 'models\ggml-silero-v5.1.2.bin'
 $env:DICTAPHONE_WEB = Join-Path $root 'web'
+# The page's script panel: the recording scripts in fixtures\, their takes saved under benchmark\
+# (git-ignored), one folder per script — the same files `dictaphone bench-record` writes.
+$env:DICTAPHONE_SCRIPTS = Join-Path $root 'fixtures'
+$env:DICTAPHONE_BENCH = Join-Path $root 'benchmark'
 
 Write-Host ''
 Write-Host ('  Dictaphone [{0}] -> http://127.0.0.1:7867   (Ctrl+C to stop)' -f $Profile) -ForegroundColor Cyan

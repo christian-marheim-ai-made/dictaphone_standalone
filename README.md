@@ -146,6 +146,15 @@ is measured on your own recordings: one model per player's language, tiny to sma
 to the command list, on the processor or the graphics card. See docs/MODELS.md, "The command ladder",
 and the plan's slice S11.
 
+**Record in the page:** open the **Recording script** panel and pick a script. Each line shows the
+phrase to say and its instruction. Every recording is saved as that line's take in the script's
+benchmark folder, with the same files `bench-record` writes, and the page moves to the next line.
+- **Keys:** R records and stops, B redoes the previous line, S skips one.
+- **After each take** the page shows what the model heard.
+- **Opening a script** sets the page's language to match it.
+- **You can stop half-way:** reopening a script starts at the first line without a take.
+- **A separate profile** keeps the takes out of your normal recordings: `.\run.ps1 commands`.
+
 ```powershell
 # 1. The commands: edit fixtures\commands\commands.toml, then regenerate the recording scripts
 python tools\command_bench.py prompts
@@ -193,6 +202,8 @@ dictation:
 | `DICTAPHONE_RESIDENT_WARM` | `1` | Load the models that serve a language at start (`0` = on first use) |
 | `DICTAPHONE_LANGUAGE_CHECK` | `1` | Let the model serving English judge each recording's language — the wrong-language check |
 | `DICTAPHONE_CLIPBOARD` | `1` | Copy approved text to the clipboard (`0` = the approved file only) |
+| `DICTAPHONE_SCRIPTS` | *(unset; `run.ps1`: `fixtures`)* | The recording scripts the page's script panel offers (`record-*.txt`, `bench-prompts-*.txt`) |
+| `DICTAPHONE_BENCH` | *(unset; `run.ps1`: `benchmark`)* | Where a script's takes are saved, one folder per script |
 | `DICTAPHONE_DATA` | `data` | Where recordings/transcripts/approved text live (`run.ps1` sets `data\<profile>`) |
 | `DICTAPHONE_MEMORY` | `<data>\..\memory-shared.json` | The shared voice memory (glossary, corrections, markers) |
 | `DICTAPHONE_WEB` | `web` | Static UI directory |
@@ -238,7 +249,7 @@ cargo test -p dictaphone-core trades_fixture_real_engine -- --ignored
 
 Status 2026-09-25 (RTX 3090 machine, whisper.cpp 1.9.1; the suite runs on the CPU-only engine or on
 fakes, never the GPU; the card itself was measured once, with the owner's go — docs/MODELS.md
-"Measured on the GPU"): `cargo test --workspace` = 125 unit rows + 1 ignored (the real-engine
+"Measured on the GPU"): `cargo test --workspace` = 134 unit rows + 1 ignored (the real-engine
 fixture), 17 resident-engine rows against `fake-whisper-server`, 1 HTTP contract test and 1 doc
 example; `cargo clippy --workspace --all-targets` clean.
 

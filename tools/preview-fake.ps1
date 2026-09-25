@@ -33,6 +33,9 @@ $env:DICTAPHONE_DATA = $data
 # owner's clipboard (REGISTER 18; review 2026-09-24).
 $env:DICTAPHONE_CLIPBOARD = '0'
 $env:DICTAPHONE_WEB = Join-Path $root 'web'
+# The script panel reads the real scripts but saves its takes under %TEMP%, never benchmark\.
+$env:DICTAPHONE_SCRIPTS = Join-Path $root 'fixtures'
+$env:DICTAPHONE_BENCH = Join-Path $base 'benchmark'
 $env:DICTAPHONE_BIND = "127.0.0.1:$Port"
 $env:CARGO_TARGET_DIR = 'C:\claude-target\dictaphone'
 

@@ -30,6 +30,7 @@ use serde::Serialize;
 use uuid::Uuid;
 
 use crate::audio::capture::{list_input_devices, Recorder};
+use crate::script::{Script, ScriptFile, ScriptState};
 use crate::audio::{decode, wav};
 use crate::config::{Config, EngineConfig};
 use crate::engine::registry::{Engines, ModelStatus};
@@ -186,6 +187,8 @@ pub struct Dictaphone {
     edit_lock: Mutex<()>,
     /// What a recording in the default language runs with (the status badge).
     engine_info: EngineInfo,
+    /// The recording script the page's script panel has open, if any ([`crate::script`]).
+    script: Mutex<Option<Script>>,
 }
 
 impl Dictaphone {
@@ -236,6 +239,7 @@ impl Dictaphone {
             capture: Mutex::new(CaptureSlot::Idle),
             edit_lock: Mutex::new(()),
             engine_info,
+            script: Mutex::new(None),
         })
     }
 
@@ -588,6 +592,49 @@ impl Dictaphone {
     /// running.
     pub fn unload_model(&self, model_id: &str, why: &str) -> Result<bool> {
         self.jobs.engines().unload(model_id, why).ok_or(DictaphoneError::NotFound)
+    }
+
+    // --- recording scripts (the page's script panel) ---
+
+    /// The scripts that can be opened (empty when no scripts folder is configured).
+    pub fn script_files(&self) -> Vec<ScriptFile> {
+        self.config.scripts_dir.as_deref().map(crate::script::list).unwrap_or_default()
+    }
+
+    /// Open a script by one of [`Dictaphone::script_files`]' names; it replaces an open one.
+    pub fn open_script(&self, name: &str) -> Result<ScriptState> {
+        let (Some(scripts), Some(bench)) = (&self.config.scripts_dir, &self.config.bench_dir) else {
+            return Err(conflict("no scripts are configured (DICTAPHONE_SCRIPTS and DICTAPHONE_BENCH)"));
+        };
+        let script = Script::open(scripts, bench, name).map_err(conflict)?;
+        let state = script.state();
+        *self.script.lock().unwrap() = Some(script);
+        Ok(state)
+    }
+
+    /// The open script, if any.
+    pub fn script_state(&self) -> Option<ScriptState> {
+        self.script.lock().unwrap().as_ref().map(Script::state)
+    }
+
+    /// Save recording `id`'s audio as the open script's current line's take, and move on.
+    pub fn script_take(&self, id: Uuid) -> Result<ScriptState> {
+        self.store.get_meta(id).ok_or(DictaphoneError::NotFound)?;
+        let mut slot = self.script.lock().unwrap();
+        let script = slot.as_mut().ok_or_else(|| conflict("no script is open"))?;
+        script.take(&self.store.audio_path(id), id).map_err(conflict)
+    }
+
+    /// Go to a line of the open script (redo the previous one, skip one).
+    pub fn script_goto(&self, index: usize) -> Result<ScriptState> {
+        let mut slot = self.script.lock().unwrap();
+        let script = slot.as_mut().ok_or_else(|| conflict("no script is open"))?;
+        Ok(script.goto(index))
+    }
+
+    /// Close the open script: recordings are ordinary recordings again.
+    pub fn close_script(&self) {
+        *self.script.lock().unwrap() = None;
     }
 
     // --- voice memory ---

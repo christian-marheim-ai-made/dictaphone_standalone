@@ -22,6 +22,7 @@ use uuid::Uuid;
 
 use dictaphone_core::facade::{Approved, Level, RecordingDetail, Started, Status};
 use dictaphone_core::memory::{CorrectionEvent, GlossaryTerm};
+use dictaphone_core::script::{ScriptFile, ScriptState};
 use dictaphone_core::transcript::lang::Lang;
 use dictaphone_core::transcript::model::{Layer, RecordingMeta};
 use dictaphone_core::{Dictaphone, DictaphoneError};
@@ -55,6 +56,12 @@ pub fn router(state: Shared, web_dir: std::path::PathBuf) -> Router {
         .route("/api/corrections/forget", post(corrections_forget))
         .route("/api/markers", get(markers_list).put(markers_set))
         .route("/api/structure", post(structure_preview))
+        .route("/api/script", get(script_state))
+        .route("/api/script/files", get(script_files))
+        .route("/api/script/open", post(script_open))
+        .route("/api/script/take", post(script_take))
+        .route("/api/script/goto", post(script_goto))
+        .route("/api/script/close", post(script_close))
         // Import allows large audio uploads, so it opts out of the default body limit.
         .route("/api/import", post(import).layer(DefaultBodyLimit::max(1024 * 1024 * 1024)))
         // The page files: always revalidated, so a browser never keeps running an old app.js after
@@ -177,6 +184,27 @@ struct RetranscribeReq {
 #[derive(Serialize)]
 struct OkResp {
     ok: bool,
+}
+
+/// The open recording script, or `null` when none is open.
+#[derive(Serialize)]
+struct ScriptResp {
+    script: Option<ScriptState>,
+}
+
+#[derive(Deserialize)]
+struct ScriptOpenReq {
+    name: String,
+}
+
+#[derive(Deserialize)]
+struct ScriptTakeReq {
+    recording_id: Uuid,
+}
+
+#[derive(Deserialize)]
+struct ScriptGotoReq {
+    index: usize,
 }
 
 fn ok() -> Result<Json<OkResp>, AppError> {
@@ -365,6 +393,36 @@ async fn corrections_list(State(st): State<Shared>) -> Json<Vec<CorrectionEvent>
 
 async fn corrections_forget(State(st): State<Shared>, Json(req): Json<ForgetReq>) -> Result<Json<OkResp>, AppError> {
     st.memory().forget_correction(&req.recognized, req.language)?;
+    ok()
+}
+
+// --- recording scripts (the page's script panel) ---
+
+async fn script_files(State(st): State<Shared>) -> Json<Vec<ScriptFile>> {
+    Json(st.script_files())
+}
+
+async fn script_state(State(st): State<Shared>) -> Json<ScriptResp> {
+    Json(ScriptResp { script: st.script_state() })
+}
+
+async fn script_open(State(st): State<Shared>, Json(req): Json<ScriptOpenReq>) -> Result<Json<ScriptResp>, AppError> {
+    let script = blocking(&st, move |d| d.open_script(&req.name)).await?;
+    Ok(Json(ScriptResp { script: Some(script) }))
+}
+
+/// Save a recording as the open script's current line's take (the page sends the id `stop` gave it).
+async fn script_take(State(st): State<Shared>, Json(req): Json<ScriptTakeReq>) -> Result<Json<ScriptResp>, AppError> {
+    let script = blocking(&st, move |d| d.script_take(req.recording_id)).await?;
+    Ok(Json(ScriptResp { script: Some(script) }))
+}
+
+async fn script_goto(State(st): State<Shared>, Json(req): Json<ScriptGotoReq>) -> Result<Json<ScriptResp>, AppError> {
+    Ok(Json(ScriptResp { script: Some(st.script_goto(req.index)?) }))
+}
+
+async fn script_close(State(st): State<Shared>) -> Result<Json<OkResp>, AppError> {
+    st.close_script();
     ok()
 }
 

@@ -16,6 +16,7 @@ pub mod facade;
 pub mod handoff;
 pub mod jobs;
 pub mod memory;
+pub mod script;
 pub mod transcript;
 
 #[cfg(test)]

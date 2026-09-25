@@ -30,6 +30,8 @@ fn fake_engines() -> Arc<crate::engine::registry::Engines> {
 pub(crate) fn test_config(data_dir: std::path::PathBuf) -> Config {
     Config {
         clipboard: false,
+        scripts_dir: None,
+        bench_dir: None,
         memory_path: data_dir.join("memory.json"),
         data_dir,
         bind_addr: "127.0.0.1:0".into(),

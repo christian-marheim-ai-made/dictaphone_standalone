@@ -248,6 +248,15 @@ mark.diff { background: #6b4a1f; }
 
 /* Engines panel */
 #engines-panel summary { cursor: pointer; color: var(--muted); font-size: 13px; text-transform: uppercase; letter-spacing: 0.06em; }
+
+/* Recording script: the line to say, big enough to read at arm's length */
+#script-panel summary { cursor: pointer; color: var(--muted); font-size: 13px; text-transform: uppercase; letter-spacing: 0.06em; }
+.script-open-row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-top: 10px; }
+.script-open-row select { min-width: 0; max-width: 100%; }
+.script-guidance { color: var(--muted); font-size: 13px; margin: 12px 0 0; }
+.script-text { font-size: 32px; font-weight: 600; line-height: 1.25; margin: 4px 0 8px; overflow-wrap: anywhere; }
+.script-controls { display: flex; gap: 8px; flex-wrap: wrap; }
+.script-hint { color: var(--accent-2); }
 .engines-list { display: flex; flex-direction: column; gap: 6px; margin-top: 10px; }
 .engine-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 6px 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--panel-2); font-size: 13px; }
 .engine-row .hint { margin: 0; }

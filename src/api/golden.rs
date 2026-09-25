@@ -39,6 +39,8 @@ fn config(dir: &Path) -> Config {
         language: Lang::En,
         engine: EngineConfig::Fake,
         clipboard: false,
+        scripts_dir: Some(dir.join("scripts")),
+        bench_dir: Some(dir.join("bench")),
     }
 }
 
@@ -170,6 +172,9 @@ fn state_is(v: &Value, s: &str) -> bool {
 #[tokio::test]
 async fn the_http_contract_is_unchanged() {
     let dir = tempfile::tempdir().unwrap();
+    let commands = dir.path().join("scripts").join("commands");
+    std::fs::create_dir_all(&commands).unwrap();
+    std::fs::write(commands.join("record-no.txt"), "# command: attack — take 1 of 2\nangrip\n# must NOT fire\nikke angrip\n").unwrap();
     let mut s = Session { app: app(dir.path()), norm: Normalizer::new(dir.path()), out: String::new() };
 
     s.call(Method::GET, "/api/status", None).await;
@@ -187,6 +192,20 @@ async fn the_http_contract_is_unchanged() {
     s.call(Method::GET, "/api/recordings", None).await;
     let audio = format!("/api/recordings/{id}/audio");
     s.call(Method::GET, &audio, None).await;
+    // Unknown to the store; first used here, so it keeps its placeholder number below.
+    let unknown = uuid::Uuid::new_v4();
+
+    // The script panel: the list, its refusals, a take of the import, back a line, close.
+    s.call(Method::GET, "/api/script/files", None).await;
+    s.call(Method::GET, "/api/script", None).await;
+    s.call(Method::POST, "/api/script/take", Some(json!({ "recording_id": id }))).await;
+    s.call(Method::POST, "/api/script/open", Some(json!({ "name": "../commands/record-no.txt" }))).await;
+    s.call(Method::POST, "/api/script/open", Some(json!({ "name": "commands/record-no.txt" }))).await;
+    s.call(Method::POST, "/api/script/take", Some(json!({ "recording_id": unknown }))).await;
+    s.call(Method::POST, "/api/script/take", Some(json!({ "recording_id": id }))).await;
+    s.call(Method::POST, "/api/script/goto", Some(json!({ "index": 0 }))).await;
+    s.call(Method::POST, "/api/script/close", None).await;
+    s.call(Method::GET, "/api/script", None).await;
 
     // The review round trip: a Verbatim fix teaches the memory; an editorial draft.
     let raw_text = detail["raw_text"].as_str().unwrap().to_string();
@@ -224,7 +243,6 @@ async fn the_http_contract_is_unchanged() {
     s.call(Method::POST, "/api/engines/nope/load", None).await;
 
     // Refusals and deletes.
-    let unknown = uuid::Uuid::new_v4();
     s.call(Method::GET, &format!("/api/recordings/{unknown}"), None).await;
     s.call(Method::POST, &format!("/api/recordings/{unknown}/compare"), Some(json!({}))).await;
     s.call(Method::DELETE, &audio, None).await;

@@ -459,6 +459,108 @@ GET /api/recordings -> 200
 GET /api/recordings/<id1>/audio -> 200
 <352044 bytes of audio/wav>
 
+GET /api/script/files -> 200
+[
+  {
+    "corpus": "commands-no",
+    "language": "no",
+    "lines": 2,
+    "name": "commands/record-no.txt"
+  }
+]
+
+GET /api/script -> 200
+{
+  "script": null
+}
+
+POST /api/script/take -> 409
+{
+  "error": "no script is open"
+}
+
+POST /api/script/open -> 409
+{
+  "error": "no script named \"../commands/record-no.txt\": pick one from the list"
+}
+
+POST /api/script/open -> 200
+{
+  "script": {
+    "corpus": "<path>",
+    "current": {
+      "clip": "clip01",
+      "guidance": "command: attack — take 1 of 2",
+      "text": "angrip"
+    },
+    "index": 0,
+    "language": "no",
+    "last": null,
+    "name": "commands/record-no.txt",
+    "saved": 0,
+    "total": 2
+  }
+}
+
+POST /api/script/take -> 404
+{
+  "error": "not found"
+}
+
+POST /api/script/take -> 200
+{
+  "script": {
+    "corpus": "<path>",
+    "current": {
+      "clip": "clip02",
+      "guidance": "must NOT fire",
+      "text": "ikke angrip"
+    },
+    "index": 1,
+    "language": "no",
+    "last": {
+      "clip": "clip01",
+      "recording_id": "<id1>",
+      "text": "angrip"
+    },
+    "name": "commands/record-no.txt",
+    "saved": 1,
+    "total": 2
+  }
+}
+
+POST /api/script/goto -> 200
+{
+  "script": {
+    "corpus": "<path>",
+    "current": {
+      "clip": "clip01",
+      "guidance": "command: attack — take 1 of 2",
+      "text": "angrip"
+    },
+    "index": 0,
+    "language": "no",
+    "last": {
+      "clip": "clip01",
+      "recording_id": "<id1>",
+      "text": "angrip"
+    },
+    "name": "commands/record-no.txt",
+    "saved": 1,
+    "total": 2
+  }
+}
+
+POST /api/script/close -> 200
+{
+  "ok": true
+}
+
+GET /api/script -> 200
+{
+  "script": null
+}
+
 PUT /api/recordings/<id1>/verbatim -> 200
 {
   "ok": true
