@@ -190,6 +190,29 @@ app's decoding values: beam 5, VAD). "Right / wrong / nothing" at confidence 0.6
 - The results files are `benchmark/commands-no/command-bench-no-{cpu-20260925-193823 (free),
   cpu-20260925-194059 (guided), gpu-20260925-203322}.json` (git-ignored, with the takes).
 
+### Laya, the decision model (downloaded 2026-09-25)
+
+For the command DECIDE step (text + game state -> command, act or ask), not for speech: Laya reads text
+or JSON and answers typed questions with probabilities; it never hears audio. The owner said
+*"Download"*. Nothing has been run yet: its Python runtime is not installed.
+
+| file | bytes | sha256 / git blob | source | licence |
+|---|---|---|---|---|
+| `laya/multilingual/model.safetensors` | 643 835 514 | `9d628fd9…5aa8f204` | `convaiinnovations/laya` @ `55cf4c4ebb4e` | Apache-2.0 |
+| `laya/multilingual/tokenizer/tokenizer.json` | 34 363 188 | `609d8f4c…0aab5b6f` | same | Apache-2.0 |
+
+- All eleven files (the checkpoint, its configs, the runtime code `rl_agent_api.py` / `rl_common.py`,
+  the card and its eval) are in `E:\dictaphone\models\laya\`, each verified against the upstream LFS
+  sha256 or git blob id; the record is `E:\dictaphone\models\laya.provenance.json`.
+- **The runtime code was read before anything runs** (557 lines): it builds the encoder from the local
+  `encoder/config.json` and loads the weights from the local safetensors ("offline: architecture only");
+  no network calls, no pickle, no `exec`. It needs torch, transformers (ModernBERT support), numpy,
+  safetensors and tokenizers. The encoder is `jhu-clsp/mmBERT-base` (multilingual ModernBERT).
+- **Besides the answer it returns an `act_probability`** from a separate head trained with a cost for
+  acting wrongly (`cost_wrong_act` 3.0) against escalating (`escalate` 0.5): the act-or-ask question.
+- Its own card: 322M parameters, ~33 ms per question on a T4; untuned models are over-confident;
+  yes/no questions "can follow option labels instead of the state"; weak on 50+ options.
+
 ## Engines
 
 | engine | where | what |
