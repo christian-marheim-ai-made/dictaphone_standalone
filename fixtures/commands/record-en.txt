@@ -8,180 +8,84 @@ attack
 attack
 # command: attack — take 3 of 3
 attack
-# command: attack — take 1 of 3
-charge
-# command: attack — take 2 of 3
-charge
-# command: attack — take 3 of 3
-charge
-# command: retreat — take 1 of 3
-retreat
-# command: retreat — take 2 of 3
-retreat
-# command: retreat — take 3 of 3
-retreat
-# command: retreat — take 1 of 3
+# command: pull-back — take 1 of 3
 pull back
-# command: retreat — take 2 of 3
+# command: pull-back — take 2 of 3
 pull back
-# command: retreat — take 3 of 3
+# command: pull-back — take 3 of 3
 pull back
-# command: hold — take 1 of 3
-hold position
-# command: hold — take 2 of 3
-hold position
-# command: hold — take 3 of 3
-hold position
-# command: hold — take 1 of 3
-defend
-# command: hold — take 2 of 3
-defend
-# command: hold — take 3 of 3
-defend
-# command: come-to-me — take 1 of 3
-come to me
-# command: come-to-me — take 2 of 3
-come to me
-# command: come-to-me — take 3 of 3
-come to me
-# command: come-to-me — take 1 of 3
-rally
-# command: come-to-me — take 2 of 3
-rally
-# command: come-to-me — take 3 of 3
-rally
-# command: forward — take 1 of 3
-forward
-# command: forward — take 2 of 3
-forward
-# command: forward — take 3 of 3
-forward
-# command: forward — take 1 of 3
-move up
-# command: forward — take 2 of 3
-move up
-# command: forward — take 3 of 3
-move up
-# command: back — take 1 of 3
-back
-# command: back — take 2 of 3
-back
-# command: back — take 3 of 3
-back
-# command: back — take 1 of 3
-move back
-# command: back — take 2 of 3
-move back
-# command: back — take 3 of 3
-move back
-# command: line — take 1 of 3
-line
-# command: line — take 2 of 3
-line
-# command: line — take 3 of 3
-line
-# command: line — take 1 of 3
-form a line
-# command: line — take 2 of 3
-form a line
-# command: line — take 3 of 3
-form a line
-# command: scatter — take 1 of 3
-scatter
-# command: scatter — take 2 of 3
-scatter
-# command: scatter — take 3 of 3
-scatter
-# command: scatter — take 1 of 3
-spread out
-# command: scatter — take 2 of 3
-spread out
-# command: scatter — take 3 of 3
-spread out
-# command: alert — take 1 of 3
-watch out
-# command: alert — take 2 of 3
-watch out
-# command: alert — take 3 of 3
-watch out
-# command: alert — take 1 of 3
-look there
-# command: alert — take 2 of 3
-look there
-# command: alert — take 3 of 3
-look there
-# command: heal — take 1 of 3
-drink
-# command: heal — take 2 of 3
-drink
-# command: heal — take 3 of 3
-drink
-# command: heal — take 1 of 3
-heal me
-# command: heal — take 2 of 3
-heal me
-# command: heal — take 3 of 3
-heal me
-# command: loot — take 1 of 3
-loot
-# command: loot — take 2 of 3
-loot
-# command: loot — take 3 of 3
-loot
-# command: loot — take 1 of 3
-pick up
-# command: loot — take 2 of 3
-pick up
-# command: loot — take 3 of 3
-pick up
-# command: map — take 1 of 3
-map
-# command: map — take 2 of 3
-map
-# command: map — take 3 of 3
-map
-# command: map — take 1 of 3
-open map
-# command: map — take 2 of 3
-open map
-# command: map — take 3 of 3
-open map
-# command: bag — take 1 of 3
-bag
-# command: bag — take 2 of 3
-bag
-# command: bag — take 3 of 3
-bag
-# command: bag — take 1 of 3
-open inventory
-# command: bag — take 2 of 3
-open inventory
-# command: bag — take 3 of 3
-open inventory
-# command: confirm — take 1 of 3
-yes
-# command: confirm — take 2 of 3
-yes
-# command: confirm — take 3 of 3
-yes
-# command: confirm — take 1 of 3
-do it
-# command: confirm — take 2 of 3
-do it
-# command: confirm — take 3 of 3
-do it
-# command: cancel — take 1 of 3
-cancel
-# command: cancel — take 2 of 3
-cancel
-# command: cancel — take 3 of 3
-cancel
-# command: cancel — take 1 of 3
-never mind
-# command: cancel — take 2 of 3
-never mind
-# command: cancel — take 3 of 3
-never mind
+# command: up — take 1 of 3
+up
+# command: up — take 2 of 3
+up
+# command: up — take 3 of 3
+up
+# command: down — take 1 of 3
+down
+# command: down — take 2 of 3
+down
+# command: down — take 3 of 3
+down
+# command: left — take 1 of 3
+left
+# command: left — take 2 of 3
+left
+# command: left — take 3 of 3
+left
+# command: right — take 1 of 3
+right
+# command: right — take 2 of 3
+right
+# command: right — take 3 of 3
+right
+# command: right-flank — take 1 of 3
+right flank
+# command: right-flank — take 2 of 3
+right flank
+# command: right-flank — take 3 of 3
+right flank
+# command: left-flank — take 1 of 3
+left flank
+# command: left-flank — take 2 of 3
+left flank
+# command: left-flank — take 3 of 3
+left flank
+# command: close-formation — take 1 of 3
+close formation
+# command: close-formation — take 2 of 3
+close formation
+# command: close-formation — take 3 of 3
+close formation
+# command: loose-formation — take 1 of 3
+loose formation
+# command: loose-formation — take 2 of 3
+loose formation
+# command: loose-formation — take 3 of 3
+loose formation
+# command: attack-left-flank — take 1 of 3
+attack left flank
+# command: attack-left-flank — take 2 of 3
+attack left flank
+# command: attack-left-flank — take 3 of 3
+attack left flank
+# command: defend-left-flank — take 1 of 3
+defend left flank
+# command: defend-left-flank — take 2 of 3
+defend left flank
+# command: defend-left-flank — take 3 of 3
+defend left flank
+# command: attack-right-flank — take 1 of 3
+attack right flank
+# command: attack-right-flank — take 2 of 3
+attack right flank
+# command: attack-right-flank — take 3 of 3
+attack right flank
+# command: defend-right-flank — take 1 of 3
+defend right flank
+# command: defend-right-flank — take 2 of 3
+defend right flank
+# command: defend-right-flank — take 3 of 3
+defend right flank
 # command: none — must NOT fire: say it as ordinary talk (take 1 of 3)
 don't attack
 # command: none — must NOT fire: say it as ordinary talk (take 2 of 3)
@@ -189,11 +93,11 @@ don't attack
 # command: none — must NOT fire: say it as ordinary talk (take 3 of 3)
 don't attack
 # command: none — must NOT fire: say it as ordinary talk (take 1 of 3)
-do not retreat
+do not pull back
 # command: none — must NOT fire: say it as ordinary talk (take 2 of 3)
-do not retreat
+do not pull back
 # command: none — must NOT fire: say it as ordinary talk (take 3 of 3)
-do not retreat
+do not pull back
 # command: none — must NOT fire: say it as ordinary talk (take 1 of 3)
 what's going on
 # command: none — must NOT fire: say it as ordinary talk (take 2 of 3)
@@ -212,3 +116,21 @@ nice one
 nice one
 # command: none — must NOT fire: say it as ordinary talk (take 3 of 3)
 nice one
+# command: none — must NOT fire: say it as ordinary talk (take 1 of 3)
+it's on the right side
+# command: none — must NOT fire: say it as ordinary talk (take 2 of 3)
+it's on the right side
+# command: none — must NOT fire: say it as ordinary talk (take 3 of 3)
+it's on the right side
+# command: none — must NOT fire: say it as ordinary talk (take 1 of 3)
+I'm going up to get something
+# command: none — must NOT fire: say it as ordinary talk (take 2 of 3)
+I'm going up to get something
+# command: none — must NOT fire: say it as ordinary talk (take 3 of 3)
+I'm going up to get something
+# command: none — must NOT fire: say it as ordinary talk (take 1 of 3)
+turn the sound down a bit
+# command: none — must NOT fire: say it as ordinary talk (take 2 of 3)
+turn the sound down a bit
+# command: none — must NOT fire: say it as ordinary talk (take 3 of 3)
+turn the sound down a bit

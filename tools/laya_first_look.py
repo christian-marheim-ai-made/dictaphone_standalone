@@ -6,7 +6,9 @@ Zero-shot: Laya has never been trained on game commands. Three probes, all on TE
                     card, free mode) -> which command? Side by side with today's matcher on the same text.
   C. context      - one clear and two murky transcripts under two game states -> does the state move the answer,
                     and does it ever flip the clear one (the owner's ruling: never, at the voice level)?
-Run with E:\\dictaphone\\venv-laya\\Scripts\\python.exe. Writes benchmark/commands-no/laya-first-look-<ts>.json.
+Run with E:\\dictaphone\\venv-laya\\Scripts\\python.exe [catalog.toml]. It ran on 2026-09-25 against the first
+command list (commit 4ae06b2) and the first takes (benchmark/commands-no-v1); the list has changed since, so a re-run
+passes that list: git show 4ae06b2:fixtures/commands/commands.toml > v1.toml. Writes laya-first-look-<ts>.json there.
 """
 import glob
 import json
@@ -24,7 +26,7 @@ torch.set_num_threads(4)
 from rl_agent_api import RLAgent  # noqa: E402
 import command_bench as cb  # noqa: E402
 
-BENCH = Path(r"C:\Code\dictaphone\benchmark\commands-no")
+BENCH = Path(r"C:\Code\dictaphone\benchmark\commands-no-v1")
 THRESHOLD = 0.6
 
 
@@ -32,7 +34,7 @@ def say(msg):
     print(msg, flush=True)
 
 
-catalog = cb.load_catalog()
+catalog = cb.load_catalog(sys.argv[1]) if len(sys.argv) > 1 else cb.load_catalog()
 commands = catalog["command"] if isinstance(catalog, dict) and "command" in catalog else catalog
 options = {}
 for c in commands:

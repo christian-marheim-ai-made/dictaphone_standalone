@@ -187,7 +187,8 @@ app's decoding values: beam 5, VAD). "Right / wrong / nothing" at confidence 0.6
   other twelve takes no model fired a wrong command, and small got 11 of 12.
 - **Card ≠ processor again:** 5 of 45 takes came back with different words on the card; at 0.6 only
   tiny changed (one right became nothing).
-- The results files are `benchmark/commands-no/command-bench-no-{cpu-20260925-193823 (free),
+- The takes and results files are in `benchmark/commands-no-v1` (archived when the owner replaced the
+  list; scored against the first list, commit `4ae06b2`): `command-bench-no-{cpu-20260925-193823 (free),
   cpu-20260925-194059 (guided), gpu-20260925-203322}.json` (git-ignored, with the takes).
 
 ### Laya, the decision model (downloaded 2026-09-25)
@@ -213,8 +214,8 @@ or JSON and answers typed questions with probabilities; it never hears audio. Th
 - Its own card: 322M parameters, ~33 ms per question on a T4; untuned models are over-confident;
   yes/no questions "can follow option labels instead of the state"; weak on 50+ options.
 
-**First look (2026-09-25, zero-shot, processor, 4 threads)** — `laya-first-look-20260925-214416.json` beside the
-takes; the script is `tools/laya_first_look.py`. One choice question: the 15 commands (their Norwegian phrases as the
+**First look (2026-09-25, zero-shot, processor, 4 threads)** — `laya-first-look-20260925-214416.json` in
+`benchmark/commands-no-v1`, against the first command list; the script is `tools/laya_first_look.py`. One choice question: the 15 commands (their Norwegian phrases as the
 option text) plus "none"; the state is what Whisper wrote. A command fires at p ≥ 0.6, as for the matcher.
 
 - **Typed phrases:** 17 of the list's own 30 phrases right, 5 wrong, 8 nothing ("trekk tilbake" → hold, 0.38;

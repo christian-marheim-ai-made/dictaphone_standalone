@@ -9,179 +9,89 @@ angrip
 # command: attack — take 3 of 3
 angrip
 # command: attack — take 1 of 3
-til angrep
+fram
 # command: attack — take 2 of 3
-til angrep
+fram
 # command: attack — take 3 of 3
-til angrep
-# command: retreat — take 1 of 3
-trekk tilbake
-# command: retreat — take 2 of 3
-trekk tilbake
-# command: retreat — take 3 of 3
-trekk tilbake
-# command: retreat — take 1 of 3
-retrett
-# command: retreat — take 2 of 3
-retrett
-# command: retreat — take 3 of 3
-retrett
-# command: hold — take 1 of 3
-hold stillingen
-# command: hold — take 2 of 3
-hold stillingen
-# command: hold — take 3 of 3
-hold stillingen
-# command: hold — take 1 of 3
-forsvar
-# command: hold — take 2 of 3
-forsvar
-# command: hold — take 3 of 3
-forsvar
-# command: come-to-me — take 1 of 3
-kom til meg
-# command: come-to-me — take 2 of 3
-kom til meg
-# command: come-to-me — take 3 of 3
-kom til meg
-# command: come-to-me — take 1 of 3
-samle dere
-# command: come-to-me — take 2 of 3
-samle dere
-# command: come-to-me — take 3 of 3
-samle dere
-# command: forward — take 1 of 3
 fram
-# command: forward — take 2 of 3
-fram
-# command: forward — take 3 of 3
-fram
-# command: forward — take 1 of 3
-gå fram
-# command: forward — take 2 of 3
-gå fram
-# command: forward — take 3 of 3
-gå fram
-# command: back — take 1 of 3
-bakover
-# command: back — take 2 of 3
-bakover
-# command: back — take 3 of 3
-bakover
-# command: back — take 1 of 3
-gå bakover
-# command: back — take 2 of 3
-gå bakover
-# command: back — take 3 of 3
-gå bakover
-# command: line — take 1 of 3
-på linje
-# command: line — take 2 of 3
-på linje
-# command: line — take 3 of 3
-på linje
-# command: line — take 1 of 3
-still opp på linje
-# command: line — take 2 of 3
-still opp på linje
-# command: line — take 3 of 3
-still opp på linje
-# command: scatter — take 1 of 3
-spre dere
-# command: scatter — take 2 of 3
-spre dere
-# command: scatter — take 3 of 3
-spre dere
-# command: scatter — take 1 of 3
-spredt
-# command: scatter — take 2 of 3
-spredt
-# command: scatter — take 3 of 3
-spredt
-# command: alert — take 1 of 3
-pass på
-# command: alert — take 2 of 3
-pass på
-# command: alert — take 3 of 3
-pass på
-# command: alert — take 1 of 3
-se her
-# command: alert — take 2 of 3
-se her
-# command: alert — take 3 of 3
-se her
-# command: heal — take 1 of 3
-drikk
-# command: heal — take 2 of 3
-drikk
-# command: heal — take 3 of 3
-drikk
-# command: heal — take 1 of 3
-helbred meg
-# command: heal — take 2 of 3
-helbred meg
-# command: heal — take 3 of 3
-helbred meg
-# command: loot — take 1 of 3
-plukk opp
-# command: loot — take 2 of 3
-plukk opp
-# command: loot — take 3 of 3
-plukk opp
-# command: loot — take 1 of 3
-ta alt
-# command: loot — take 2 of 3
-ta alt
-# command: loot — take 3 of 3
-ta alt
-# command: map — take 1 of 3
-kart
-# command: map — take 2 of 3
-kart
-# command: map — take 3 of 3
-kart
-# command: map — take 1 of 3
-åpne kartet
-# command: map — take 2 of 3
-åpne kartet
-# command: map — take 3 of 3
-åpne kartet
-# command: bag — take 1 of 3
-sekken
-# command: bag — take 2 of 3
-sekken
-# command: bag — take 3 of 3
-sekken
-# command: bag — take 1 of 3
-åpne sekken
-# command: bag — take 2 of 3
-åpne sekken
-# command: bag — take 3 of 3
-åpne sekken
-# command: confirm — take 1 of 3
-ja
-# command: confirm — take 2 of 3
-ja
-# command: confirm — take 3 of 3
-ja
-# command: confirm — take 1 of 3
-gjør det
-# command: confirm — take 2 of 3
-gjør det
-# command: confirm — take 3 of 3
-gjør det
-# command: cancel — take 1 of 3
-avbryt
-# command: cancel — take 2 of 3
-avbryt
-# command: cancel — take 3 of 3
-avbryt
-# command: cancel — take 1 of 3
-glem det
-# command: cancel — take 2 of 3
-glem det
-# command: cancel — take 3 of 3
-glem det
+# command: pull-back — take 1 of 3
+trekk
+# command: pull-back — take 2 of 3
+trekk
+# command: pull-back — take 3 of 3
+trekk
+# command: up — take 1 of 3
+opp
+# command: up — take 2 of 3
+opp
+# command: up — take 3 of 3
+opp
+# command: down — take 1 of 3
+ned
+# command: down — take 2 of 3
+ned
+# command: down — take 3 of 3
+ned
+# command: left — take 1 of 3
+venstre
+# command: left — take 2 of 3
+venstre
+# command: left — take 3 of 3
+venstre
+# command: right — take 1 of 3
+høyre
+# command: right — take 2 of 3
+høyre
+# command: right — take 3 of 3
+høyre
+# command: right-flank — take 1 of 3
+høyre side
+# command: right-flank — take 2 of 3
+høyre side
+# command: right-flank — take 3 of 3
+høyre side
+# command: left-flank — take 1 of 3
+venstre side
+# command: left-flank — take 2 of 3
+venstre side
+# command: left-flank — take 3 of 3
+venstre side
+# command: close-formation — take 1 of 3
+samlet
+# command: close-formation — take 2 of 3
+samlet
+# command: close-formation — take 3 of 3
+samlet
+# command: loose-formation — take 1 of 3
+spredd
+# command: loose-formation — take 2 of 3
+spredd
+# command: loose-formation — take 3 of 3
+spredd
+# command: attack-left-flank — take 1 of 3
+angrip venstre side
+# command: attack-left-flank — take 2 of 3
+angrip venstre side
+# command: attack-left-flank — take 3 of 3
+angrip venstre side
+# command: defend-left-flank — take 1 of 3
+forsvar venstre side
+# command: defend-left-flank — take 2 of 3
+forsvar venstre side
+# command: defend-left-flank — take 3 of 3
+forsvar venstre side
+# command: attack-right-flank — take 1 of 3
+angrip høyre side
+# command: attack-right-flank — take 2 of 3
+angrip høyre side
+# command: attack-right-flank — take 3 of 3
+angrip høyre side
+# command: defend-right-flank — take 1 of 3
+forsvar høyre side
+# command: defend-right-flank — take 2 of 3
+forsvar høyre side
+# command: defend-right-flank — take 3 of 3
+forsvar høyre side
 # command: none — must NOT fire: say it as ordinary talk (take 1 of 3)
 ikke angrip
 # command: none — must NOT fire: say it as ordinary talk (take 2 of 3)
@@ -189,11 +99,11 @@ ikke angrip
 # command: none — must NOT fire: say it as ordinary talk (take 3 of 3)
 ikke angrip
 # command: none — must NOT fire: say it as ordinary talk (take 1 of 3)
-ikkje trekk tilbake
+ikkje trekk
 # command: none — must NOT fire: say it as ordinary talk (take 2 of 3)
-ikkje trekk tilbake
+ikkje trekk
 # command: none — must NOT fire: say it as ordinary talk (take 3 of 3)
-ikkje trekk tilbake
+ikkje trekk
 # command: none — must NOT fire: say it as ordinary talk (take 1 of 3)
 hva skjer nå
 # command: none — must NOT fire: say it as ordinary talk (take 2 of 3)
@@ -212,3 +122,21 @@ jeg må ta en pause
 jeg må ta en pause
 # command: none — must NOT fire: say it as ordinary talk (take 3 of 3)
 jeg må ta en pause
+# command: none — must NOT fire: say it as ordinary talk (take 1 of 3)
+den står på høyre side
+# command: none — must NOT fire: say it as ordinary talk (take 2 of 3)
+den står på høyre side
+# command: none — must NOT fire: say it as ordinary talk (take 3 of 3)
+den står på høyre side
+# command: none — must NOT fire: say it as ordinary talk (take 1 of 3)
+jeg går opp og henter noe
+# command: none — must NOT fire: say it as ordinary talk (take 2 of 3)
+jeg går opp og henter noe
+# command: none — must NOT fire: say it as ordinary talk (take 3 of 3)
+jeg går opp og henter noe
+# command: none — must NOT fire: say it as ordinary talk (take 1 of 3)
+skru ned lyden litt
+# command: none — must NOT fire: say it as ordinary talk (take 2 of 3)
+skru ned lyden litt
+# command: none — must NOT fire: say it as ordinary talk (take 3 of 3)
+skru ned lyden litt

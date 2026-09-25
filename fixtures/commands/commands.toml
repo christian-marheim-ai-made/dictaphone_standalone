@@ -1,134 +1,147 @@
-# Voice commands for the game — DRAFT for the owner's review (2026-09-25).
+# Voice commands for the game — the owner's list (2026-09-25).
 #
-# The spoken twin of the command wheel: the same verbs, said instead of clicked. Grounded in SS3's
-# owner canon on origin/main:
-#   docs/creative/canon/warband-formations-and-orders.md   line / scatter formation, forward and back
-#                                                          relative to the hero, the "serious enemy" rule
-#   docs/creative/canon/the-directional-command-wheel.md   "Attack here" + a direction
-#   docs/creative/SPEC-PROP-command-wheel-and-the-icon-language.md
-#                                                          O2: attack here, hold, come to me, retreat,
-#                                                          look/danger; C1-C3: a faster input does not
-#                                                          make the warband obey faster, the player gets
-#                                                          "received" at once, and a repeat does not stack
+# The owner, as game owner and native speaker, replaced the first draft (15 commands, recorded once as
+# `benchmark/commands-no-v1`, the list at commit 4ae06b2) with these words, verbatim:
+#   "Fram/angrip - Attack · Opp/up · Ned/down · Venstre/left · Høyre/Right · Høyre side/right flank(so
+#    from the warband's orientation) · Venstre side/left flank · Samlet/Close formation · Spredd/Loose
+#    formation" — plus "Attack left flank / defend left flank and same for right flank as well".
+# "trekk" is the retreat, and it is not a flight: "it is supposed to be pull back orderly, not flee" —
+# the canon's orderly withdrawal (a WITHDRAW, not a rout; ADR-PROP-warband-veterans, GroupMood).
 #
-# Voice follows C1-C3 exactly: it is a faster way to GIVE an order, never a faster way to obey one.
+# Orders compose like real ones: a verb (angrip, forsvar) with a target (venstre side, høyre side).
+# Up / down / left / right are the owner's words; which frame they turn in (screen, map or the
+# warband's facing) is the game's to define. The flanks are the warband's own.
+#
+# Voice follows the command wheel's C1-C3: a faster way to GIVE an order, never a faster way to obey
+# one. Whether panicking units carry an order out is the morale layer's call (ADR-102), not the voice.
 #
 # Each command:
 #   id        what the game receives (the same action a key or the wheel would send)
 #   risk      how bad a wrong fire is; the game's act / ask / ignore rule reads it:
-#               harmless      UI only
 #               reversible    a movement or formation order
-#               hard-to-undo  engages the enemy, or spends something
-#   opposite  the command a mix-up with this one would be worst with; the game never guesses
-#             between the two
-#   no / en   how it is said. Write the Norwegian in Bokmål: you say it in Bergensk, and NB-Whisper
-#             writes Bokmål. Add, remove or reword anything; two ways per language keeps the
-#             recording session near 20 minutes.
+#               hard-to-undo  engages the enemy
+#   opposite  the command(s) a mix-up with this one would be worst with; the game never guesses
+#             between them
+#   no / en   how it is said. The Norwegian is written in Bokmål (the bench's recognizer writes
+#             Bokmål); the owner records with the page on Nynorsk, which writes "høgre", "samla",
+#             "spreidd" — that comparison is for later (owner, 2026-09-25).
 
-# --- warband orders (canon) -----------------------------------------------------------------------
+# --- the verbs ------------------------------------------------------------------------------------
 
 [[command]]
 id = "attack"
 risk = "hard-to-undo"
-opposite = "retreat"
-no = ["angrip", "til angrep"]
-en = ["attack", "charge"]
+opposite = "pull-back"
+no = ["angrip", "fram"]
+en = ["attack"]
 
 [[command]]
-id = "retreat"
+id = "pull-back"
 risk = "reversible"
 opposite = "attack"
-no = ["trekk tilbake", "retrett"]
-en = ["retreat", "pull back"]
+no = ["trekk"]
+en = ["pull back"]
+
+# --- directions -----------------------------------------------------------------------------------
 
 [[command]]
-id = "hold"
+id = "up"
 risk = "reversible"
-no = ["hold stillingen", "forsvar"]
-en = ["hold position", "defend"]
+opposite = "down"
+no = ["opp"]
+en = ["up"]
 
 [[command]]
-id = "come-to-me"
+id = "down"
 risk = "reversible"
-no = ["kom til meg", "samle dere"]
-en = ["come to me", "rally"]
+opposite = "up"
+no = ["ned"]
+en = ["down"]
 
 [[command]]
-id = "forward"
+id = "left"
 risk = "reversible"
-opposite = "back"
-no = ["fram", "gå fram"]
-en = ["forward", "move up"]
+opposite = "right"
+no = ["venstre"]
+en = ["left"]
 
 [[command]]
-id = "back"
+id = "right"
 risk = "reversible"
-opposite = "forward"
-no = ["bakover", "gå bakover"]
-en = ["back", "move back"]
+opposite = "left"
+no = ["høyre"]
+en = ["right"]
+
+# --- the flanks, from the warband's orientation ---------------------------------------------------
 
 [[command]]
-id = "line"
+id = "right-flank"
 risk = "reversible"
-no = ["på linje", "still opp på linje"]
-en = ["line", "form a line"]
+opposite = "left-flank"
+no = ["høyre side"]
+en = ["right flank"]
 
 [[command]]
-id = "scatter"
+id = "left-flank"
 risk = "reversible"
-no = ["spre dere", "spredt"]
-en = ["scatter", "spread out"]
+opposite = "right-flank"
+no = ["venstre side"]
+en = ["left flank"]
+
+# --- formations -----------------------------------------------------------------------------------
 
 [[command]]
-id = "alert"
-risk = "harmless"
-no = ["pass på", "se her"]
-en = ["watch out", "look there"]
-
-# --- the hero and the interface -------------------------------------------------------------------
+id = "close-formation"
+risk = "reversible"
+opposite = "loose-formation"
+no = ["samlet"]
+en = ["close formation"]
 
 [[command]]
-id = "heal"
+id = "loose-formation"
+risk = "reversible"
+opposite = "close-formation"
+no = ["spredd"]
+en = ["loose formation"]
+
+# --- orders: a verb with a flank ------------------------------------------------------------------
+# One word decides each of these; the wrong side and the wrong verb are both bad mix-ups.
+
+[[command]]
+id = "attack-left-flank"
 risk = "hard-to-undo"
-no = ["drikk", "helbred meg"]
-en = ["drink", "heal me"]
+opposite = ["attack-right-flank", "defend-left-flank"]
+no = ["angrip venstre side"]
+en = ["attack left flank"]
 
 [[command]]
-id = "loot"
+id = "defend-left-flank"
 risk = "reversible"
-no = ["plukk opp", "ta alt"]
-en = ["loot", "pick up"]
+opposite = ["defend-right-flank", "attack-left-flank"]
+no = ["forsvar venstre side"]
+en = ["defend left flank"]
 
 [[command]]
-id = "map"
-risk = "harmless"
-no = ["kart", "åpne kartet"]
-en = ["map", "open map"]
+id = "attack-right-flank"
+risk = "hard-to-undo"
+opposite = ["attack-left-flank", "defend-right-flank"]
+no = ["angrip høyre side"]
+en = ["attack right flank"]
 
 [[command]]
-id = "bag"
-risk = "harmless"
-no = ["sekken", "åpne sekken"]
-en = ["bag", "open inventory"]
-
-# --- answering the game when it asks -------------------------------------------------------------
-
-[[command]]
-id = "confirm"
-risk = "harmless"
-no = ["ja", "gjør det"]
-en = ["yes", "do it"]
-
-[[command]]
-id = "cancel"
-risk = "harmless"
-no = ["avbryt", "glem det"]
-en = ["cancel", "never mind"]
+id = "defend-right-flank"
+risk = "reversible"
+opposite = ["defend-left-flank", "attack-right-flank"]
+no = ["forsvar høyre side"]
+en = ["defend right flank"]
 
 # --- must NEVER fire ------------------------------------------------------------------------------
-# Recorded and scored as "none": a negation of a command, and ordinary talk. A negation that fires
-# its command is the worst error there is.
+# Recorded and scored as "none": a negation of a command, ordinary talk, and ordinary sentences that
+# contain a command word (most commands are now one word). A negation that fires its command is the
+# worst error there is. DRAFTS: the owner rewrites any that is not natural Norwegian as he records.
 
 [negatives]
-no = ["ikke angrip", "ikkje trekk tilbake", "hva skjer nå", "det var nære på", "jeg må ta en pause"]
-en = ["don't attack", "do not retreat", "what's going on", "that was close", "nice one"]
+no = ["ikke angrip", "ikkje trekk", "hva skjer nå", "det var nære på", "jeg må ta en pause",
+      "den står på høyre side", "jeg går opp og henter noe", "skru ned lyden litt"]
+en = ["don't attack", "do not pull back", "what's going on", "that was close", "nice one",
+      "it's on the right side", "I'm going up to get something", "turn the sound down a bit"]
