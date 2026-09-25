@@ -139,6 +139,31 @@ started as the app starts it, and every request carried the app's own decode fie
   such ties. So a CPU run stands in for a GPU run on "does it work", not on exact output. The texts
   were compared over the first 160 characters, all that `results.json` kept of the GPU side.
 
+## The command ladder (downloaded 2026-09-25)
+
+For voice commands in the game: one small model per player's language, measured by
+`tools/command_bench.py` against `fixtures/commands/commands.toml`. The owner said *"Go for plan and
+download"*. Every file is in `E:\dictaphone\models\`, pinned to the revision below, sha256-verified
+against the upstream LFS hash, and has a provenance sidecar. The licences were read from each repo's
+model card.
+
+| file | size | sha256 | source | licence |
+|---|---|---|---|---|
+| `nb-whisper-tiny.bin` | 77 691 730 B | `2f9dd799…ecda535f` | `NbAiLab/nb-whisper-tiny` @ `8b38492d0e41` | Apache-2.0 |
+| `nb-whisper-base.bin` | 147 951 482 B | `05fc04a7…ca5c4b97` | `NbAiLab/nb-whisper-base` @ `2ab372b6baa1` | Apache-2.0 |
+| `nb-whisper-small.bin` | 487 601 984 B | `a0fc1555…39db48ab` | `NbAiLab/nb-whisper-small` @ `e9bb5cb83cb7` | Apache-2.0 |
+| `ggml-tiny.en.bin` | 77 704 715 B | `921e4cf8…89920b1f` | `ggerganov/whisper.cpp` @ `5359861c739e` | MIT |
+| `ggml-base.en.bin` | 147 964 211 B | `a03779c8…36c6d002` | `ggerganov/whisper.cpp` @ `5359861c739e` | MIT |
+| `ggml-small.en.bin` | 487 614 201 B | `c6138d6d…f9c41e5d` | `ggerganov/whisper.cpp` @ `5359861c739e` | MIT |
+
+Two more Norwegian sizes exist upstream: medium and large, both already here.
+
+- **Also found:** NbAiLab has Sámi models (Lule and Northern Sámi).
+- **Sweden:** the Swedish National Library publishes the same ladder (KB-Whisper, tiny to large).
+- **Guided mode is already in our engine:** the whisper.cpp bundle has `whisper-command.exe`
+  (`--commands`) and `--grammar` (GBNF) in `whisper-cli`. Its Parakeet engine is there too
+  (`parakeet-cli.exe`).
+
 ## Engines
 
 | engine | where | what |

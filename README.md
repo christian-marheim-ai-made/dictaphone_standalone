@@ -139,6 +139,23 @@ cargo run -p dictaphone-core --example dictate -- --file fixtures/bench/jfk.wav 
 cargo run -p dictaphone-core --example dictate -- --seconds 5     # records the default microphone
 ```
 
+## Voice commands for the game (experiment, 2026-09-25)
+
+Which small model recognises the game's commands well enough, fast enough, in how little memory? It
+is measured on your own recordings: one model per player's language, tiny to small, free or guided
+to the command list, on the processor or the graphics card. See docs/MODELS.md, "The command ladder",
+and the plan's slice S11.
+
+```powershell
+# 1. The commands: edit fixtures\commands\commands.toml, then regenerate the recording scripts
+python tools\command_bench.py prompts
+# 2. Record them (65 short clips per language)
+dictaphone bench-record benchmark\commands-no fixtures\commands\record-no.txt
+dictaphone bench-record benchmark\commands-en fixtures\commands\record-en.txt
+# 3. Measure (the processor; --device gpu --gpu-go only with the owner's go for the card)
+python tools\command_bench.py run --corpus benchmark\commands-no --lang no --models E:\dictaphone\models\nb-whisper-tiny.bin,E:\dictaphone\models\nb-whisper-base.bin,E:\dictaphone\models\nb-whisper-small.bin
+```
+
 ## What makes it a *hardened* dictaphone
 
 The engineering is in transcription quality, not plumbing. Against the real failure modes of
