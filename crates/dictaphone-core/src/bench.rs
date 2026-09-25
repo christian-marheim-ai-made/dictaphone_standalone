@@ -616,19 +616,35 @@ pub fn record_corpus(config: &Config, dir: &Path, prompts_file: Option<&Path>) -
     println!("Speak the way you normally do — in your own dialect. The written reference is what the");
     println!("dictaphone should produce from it.\n");
 
-    let mut saved = 0;
-    for (i, p) in prompts.iter().enumerate() {
+    // Clip names already written this session (a redo overwrites, it does not add).
+    let mut saved = std::collections::BTreeSet::new();
+    // The input device, said at the first take and again if it changes: a corpus recorded on the
+    // wrong microphone is not visible from the file names.
+    let mut microphone: Option<String> = None;
+    let mut i = 0;
+    while i < prompts.len() {
+        let p = &prompts[i];
         println!("[{}/{}] {}", i + 1, prompts.len(), p.guidance);
         if p.text.is_empty() {
             println!("    (stay SILENT for ~4 seconds)");
         } else {
             println!("    Read: \"{}\"", p.text);
         }
-        prompt_flush("    Enter=start  s=skip  q=quit > ");
+        prompt_flush(if i > 0 {
+            "    Enter=start  s=skip  r=redo the previous one  q=quit > "
+        } else {
+            "    Enter=start  s=skip  q=quit > "
+        });
         match read_line().as_str() {
             "q" => break,
             "s" => {
                 println!();
+                i += 1;
+                continue;
+            }
+            "r" if i > 0 => {
+                println!();
+                i -= 1;
                 continue;
             }
             _ => {}
@@ -638,12 +654,17 @@ pub fn record_corpus(config: &Config, dir: &Path, prompts_file: Option<&Path>) -
             Ok(r) => r,
             Err(e) => {
                 println!("    could not open microphone: {e}\n");
+                i += 1;
                 continue;
             }
         };
         prompt_flush("    ● recording…  Enter=stop > ");
         let _ = read_line();
         let captured = recorder.stop();
+        if microphone.as_deref() != Some(captured.info.device_name.as_str()) {
+            println!("    microphone: {}", captured.info.device_name);
+            microphone = Some(captured.info.device_name.clone());
+        }
 
         let samples = wav::to_canonical(
             &captured.interleaved,
@@ -655,11 +676,26 @@ pub fn record_corpus(config: &Config, dir: &Path, prompts_file: Option<&Path>) -
         if let Some(nn) = &p.nynorsk {
             std::fs::write(dir.join(format!("{}.nn.txt", p.name)), nn)?;
         }
-        println!("    saved {}.wav ({:.1}s) + reference(s)\n", p.name, samples.len() as f32 / 16_000.0);
-        saved += 1;
+        let q = crate::audio::analysis::analyze(&samples);
+        println!(
+            "    saved {}.wav ({:.1}s, peak {:.2}, speech {:.0}%) + reference(s)",
+            p.name,
+            samples.len() as f32 / 16_000.0,
+            q.peak,
+            q.speech_ratio * 100.0
+        );
+        if !p.text.is_empty() && q.near_silent {
+            println!("    ! this take is nearly silent: check the microphone above, then r to redo it");
+        }
+        if q.clipped {
+            println!("    ! this take clips: move back from the microphone, then r to redo it");
+        }
+        println!();
+        saved.insert(p.name.clone());
+        i += 1;
     }
 
-    println!("\nDone — {saved} clip(s) in {}.", dir.display());
+    println!("\nDone — {} clip(s) in {}.", saved.len(), dir.display());
     println!("Tune any .txt / .nn.txt to match what you actually said, then measure with:");
     println!("    dictaphone bench {} --lang no --model <model.bin> --model <other.bin>", dir.display());
     Ok(())
@@ -671,11 +707,21 @@ pub fn record_corpus(config: &Config, dir: &Path, prompts_file: Option<&Path>) -
 /// * `<silence>` — a silence clip (empty reference; the hallucination check).
 pub fn parse_prompts(content: &str) -> Vec<PromptLine> {
     let mut out: Vec<PromptLine> = Vec::new();
+    // A `#` comment directly above a prompt line (no blank line between) is that prompt's guidance
+    // on screen: "speak QUIETLY, close to the mic" is an instruction, not decoration.
+    let mut guidance: Option<String> = None;
     for line in content.lines() {
         let line = line.trim();
-        if line.is_empty() || line.starts_with('#') {
+        if line.is_empty() {
+            guidance = None;
             continue;
         }
+        if let Some(comment) = line.strip_prefix('#') {
+            let comment = comment.trim();
+            guidance = (!comment.is_empty()).then(|| comment.to_string());
+            continue;
+        }
+        let guidance = guidance.take().unwrap_or_else(|| "Read aloud (in your own dialect)".into());
         let name = format!("clip{:02}", out.len() + 1);
         if line.eq_ignore_ascii_case("<silence>") {
             out.push(PromptLine {
@@ -690,7 +736,7 @@ pub fn parse_prompts(content: &str) -> Vec<PromptLine> {
             Some((a, b)) => (a.trim().to_string(), Some(b.trim().to_string())),
             None => (line.to_string(), None),
         };
-        out.push(PromptLine { name, guidance: "Read aloud (in your own dialect)".into(), text, nynorsk });
+        out.push(PromptLine { name, guidance, text, nynorsk });
     }
     out
 }
@@ -838,5 +884,21 @@ mod tests {
         assert!(p.len() >= 18, "{} prompts", p.len());
         assert!(p.iter().filter(|x| !x.text.is_empty()).all(|x| x.nynorsk.is_some()), "every spoken line has a Nynorsk reference");
         assert!(p.iter().any(|x| x.text.is_empty()), "a silence clip is included");
+        for instruction in ["QUIETLY", "QUICKLY", "SLOWLY", "self-correction"] {
+            assert!(p.iter().any(|x| x.guidance.contains(instruction)), "the {instruction} prompt shows its instruction");
+        }
+    }
+
+    #[test]
+    fn a_comment_right_above_a_prompt_is_its_guidance() {
+        let p = parse_prompts(
+            "# header\n\n# speak QUIETLY\nEn setning. || Ein setning.\nNeste. || Neste.\n# silence\n<silence>\n",
+        );
+        assert_eq!(p.len(), 3);
+        assert_eq!(p[0].guidance, "speak QUIETLY");
+        assert_eq!(p[1].guidance, "Read aloud (in your own dialect)", "a comment guides only the line under it");
+        assert!(p[2].guidance.starts_with("SILENCE"), "the silence clip keeps its own instruction");
+        let q = parse_prompts("# header\n\nEn setning.\n");
+        assert_eq!(q[0].guidance, "Read aloud (in your own dialect)", "a comment across a blank line is not guidance");
     }
 }
