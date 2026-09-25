@@ -151,9 +151,13 @@ def grammar_for(catalog, lang):
     phrases = sorted({v for c in catalog["command"] for p in c.get(lang, []) for v in variants(p)})
     negs = sorted({v for n in NEGATIONS[lang] for v in variants(n)})
     q = lambda s: '"' + s.replace('"', '\\"') + '"'
-    return (f"root ::= \" \"? (neg \" \")? cmd [.!]?\n"
+    text = (f"root ::= \" \"? (neg \" \")? cmd [.!]?\n"
             f"neg ::= {' | '.join(q(n) for n in negs)}\n"
             f"cmd ::= {' | '.join(q(p) for p in phrases)}\n")
+    # The grammar travels on the command line, which Windows hands to whisper-cli in the ANSI code
+    # page: a literal "å" arrived as one non-UTF-8 byte and the parser stopped there (2026-09-25:
+    # exit 4, every Norwegian take counted as refused). GBNF escapes keep it ASCII.
+    return "".join(ch if ord(ch) < 128 else f"\\u{ord(ch):04x}" for ch in text)
 
 
 def match_guided(text, catalog, lang):
@@ -320,7 +324,13 @@ def run_guided(model, clips, lang, device, threads, catalog, log_dir):
                                  creationflags=NO_WINDOW)
             job.add(p)
             out, err = p.communicate(timeout=300)
-            times = dict((k, float(v)) for k, v in TIMING.findall(err.decode("utf-8", "replace")))
+            err_text = err.decode("utf-8", "replace")
+            times = dict((k, float(v)) for k, v in TIMING.findall(err_text))
+            if p.returncode != 0:
+                last = [line for line in err_text.splitlines() if line.strip()][-1:] or ["(no output)"]
+                rows.append({"clip": Path(wav).name, "reference": ref, "expected": c["expected"], "heard": "",
+                             "got": "error", "score": 0.0, "why": f"whisper-cli exit {p.returncode}: {last[0][:160]}", "ms": 0})
+                continue
             text, probs = "", []
             try:
                 j = json.loads(Path(str(base) + ".json").read_text(encoding="utf-8"))
@@ -347,9 +357,12 @@ def run_guided(model, clips, lang, device, threads, catalog, log_dir):
 def score(rows, catalog, lang):
     out = {}
     for t in THRESHOLDS:
-        c = {"correct": 0, "wrong_fire": 0, "refused": 0, "ignored_ok": 0, "unscored": 0}
+        c = {"correct": 0, "wrong_fire": 0, "refused": 0, "ignored_ok": 0, "unscored": 0, "failed": 0}
         for r in rows:
             want = r["expected"]
+            if r["got"] == "error":
+                c["failed"] += 1
+                continue
             got = r["got"] if r["score"] >= t else "none"
             if want is None:
                 c["unscored"] += 1
@@ -491,6 +504,9 @@ def main():
                             "scores": score(run["rows"], catalog, a.lang)})
                 results["runs"].append(run)
                 best = max(run["scores"].items(), key=lambda kv: (kv[1]["correct"] + kv[1]["ignored_ok"] - 3 * kv[1]["wrong_fire"]))
+                failed = [x for x in run["rows"] if x["got"] == "error"]
+                if failed:
+                    say(f"   !! {len(failed)} of {len(run['rows'])} takes FAILED to run: {failed[0]['why']}")
                 say(f"   load {run['load_ms']} ms · median {run['median_ms']} ms · p90 {run['p90_ms']} ms · "
                     f"peak RAM {run['peak_ram_mib']} MiB · at threshold {best[0]}: {best[1]}")
     finally:
