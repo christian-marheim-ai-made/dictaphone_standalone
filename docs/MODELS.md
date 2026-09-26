@@ -191,6 +191,32 @@ app's decoding values: beam 5, VAD). "Right / wrong / nothing" at confidence 0.6
   list; scored against the first list, commit `4ae06b2`): `command-bench-no-{cpu-20260925-193823 (free),
   cpu-20260925-194059 (guided), gpu-20260925-203322}.json` (git-ignored, with the takes).
 
+### Measured on the owner's second session (2026-09-26): his own 14 commands
+
+87 takes in `benchmark/commands-no`: his 15 phrases three times each (45), 9 talk lines and 33 counter-checks
+once each. Processor, 4 threads, free mode, the model resident, "right / wrong / nothing" at 0.6; three SS3
+builds were compiling during both runs. `command-bench-no-cpu-20260926-103605.json` (voice detection as the app
+runs it) and `command-bench-no-cpu-novad-20260926-105020.json` (`--vad off`).
+
+| model | commands, VAD as the app | commands, no VAD | talk lines fired (of 9) | counter-checks fired (of 33) |
+|---|---|---|---|---|
+| nb-whisper-tiny | 32 / 10 / 3 | 34 / 10 / 1 | 2 · 2 | 8 · 10 |
+| nb-whisper-base | 35 / 5 / 5 | 31 / 12 / 2 | 2 · 3 | 8 · 14 |
+| nb-whisper-small | 36 / 2 / 7 | **40 / 3 / 2** | 3 · 3 | 6 · 11 |
+
+- **The voice detector cut the short words.** With it, small heard "fram", "trekk", "opp", "ned" and "kart" as
+  "Hvem?", "Hva er det?", "Hipp, hipp!", "!" or nothing; nb-large in the live app heard nothing on all three
+  "trekk" and all three "opp". Without it, every size got angrip, fram, trekk, opp, ned, venstre and høyre right
+  on every take (63 of 63). Minimum speech 50 ms instead of 250 changed nothing; padding 300 ms instead of 30
+  brought the words back (9 of 10 on the failing takes): the detector trims the word's own edges. The recorder
+  is not it: every take has 300–1 590 ms of silence before the word (median 580 ms).
+- **What is left is mostly the matcher, not the hearing.** "side" heard as "sier" ("Høyre sier det." → right);
+  compounds ("Angrip høyreside." → attack); the noun for the verb ("Angrep venstre side." → left flank); a
+  counter-check heard correctly and then matched to a command ("Trykk." → pull back 0.80, "Høyre..." for
+  "høyere", "Still opp på linje." → up); and a one-word command inside a talk line ("den står på høyre side").
+  Hearing better made the counter-checks fire MORE (small 6 → 11): the matcher is the bottleneck now.
+- The ends are tight on a few takes (0–40 ms of silence after "samlet", "gå fram", "hold stillingen").
+
 ### Laya, the decision model (downloaded 2026-09-25)
 
 For the command DECIDE step (text + game state -> command, act or ask), not for speech: Laya reads text

@@ -250,12 +250,12 @@ def free_port():
 
 # ------------------------------------------------------------------ the two modes
 
-def app_fields(lang):
+def app_fields(lang, vad=True):
     # The app's own decoding values (engine/params.rs DecodeParams::hardened), without a prompt.
     return [("language", lang), ("max_context", "0"), ("no_speech_thold", "0.60"),
             ("logprob_thold", "-1.00"), ("entropy_thold", "2.40"), ("temperature", "0.00"),
             ("temperature_inc", "0.20"), ("beam_size", "5"), ("best_of", "5"),
-            ("suppress_nst", "true"), ("vad", "true"), ("split_on_word", "true"),
+            ("suppress_nst", "true"), ("vad", "true" if vad else "false"), ("split_on_word", "true"),
             ("response_format", "verbose_json"), ("no_language_probabilities", "true")]
 
 
@@ -273,12 +273,12 @@ def post(port, wav, fields):
     return round((time.perf_counter() - t0) * 1000), (j.get("text") or "").strip()
 
 
-def run_free(model, clips, lang, device, threads, catalog, log_dir):
+def run_free(model, clips, lang, device, threads, catalog, log_dir, vad=True):
     job = Job()
     port = free_port()
     log = open(Path(log_dir) / f"server-{Path(model).stem}.log", "wb")
     cmd = [str(ENGINES[device] / "whisper-server.exe"), "-m", str(model), "--host", "127.0.0.1",
-           "--port", str(port), "-t", str(threads), "--vad", "-vm", str(VAD)]
+           "--port", str(port), "-t", str(threads)] + (["--vad", "-vm", str(VAD)] if vad else [])
     before = gpu_used_mib() if device == "gpu" else None
     p = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT, creationflags=NO_WINDOW)
     job.add(p)
@@ -299,7 +299,7 @@ def run_free(model, clips, lang, device, threads, catalog, log_dir):
         load_ms = round((time.perf_counter() - t0) * 1000)
         rows = []
         for c in clips:
-            ms, text = post(port, c["wav"], app_fields(lang))
+            ms, text = post(port, c["wav"], app_fields(lang, vad))
             cid, score, why = match_free(text, catalog, lang)
             rows.append({"clip": Path(c["wav"]).name, "reference": c["ref"], "expected": c["expected"],
                          "heard": text, "got": cid, "score": score, "why": why, "ms": ms})
@@ -318,7 +318,7 @@ def run_free(model, clips, lang, device, threads, catalog, log_dir):
 TIMING = re.compile(r"(load|total) time =\s*([\d.]+) ms")
 
 
-def run_guided(model, clips, lang, device, threads, catalog, log_dir):
+def run_guided(model, clips, lang, device, threads, catalog, log_dir, vad=True):
     job = Job()
     grammar = grammar_for(catalog, lang)
     rows, loads, gpu_peak = [], [], None
@@ -327,7 +327,7 @@ def run_guided(model, clips, lang, device, threads, catalog, log_dir):
             wav, ref = c["wav"], c["ref"]
             base = Path(tmp) / Path(wav).stem
             cmd = [str(ENGINES[device] / "whisper-cli.exe"), "-m", str(model), "-f", str(wav), "-l", lang,
-                   "-t", str(threads), "-bs", "5", "-bo", "5", "--vad", "-vm", str(VAD),
+                   "-t", str(threads), "-bs", "5", "-bo", "5"] + (["--vad", "-vm", str(VAD)] if vad else []) + [
                    "--grammar", grammar, "--grammar-rule", "root", "--grammar-penalty", "100",
                    "-ojf", "-of", str(base), "-nt"]
             p = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
@@ -412,7 +412,7 @@ def augment(catalog, clips, lang):
             continue
         if cid == "none":
             negs = cat.setdefault("negatives", {}).setdefault(lang, [])
-            if words(ref) not in [words(n) for n in negs]:
+            if words(ref) not in [words(n) for n in never_orders(cat, lang)]:
                 negs.append(ref)
                 added.append(("none", ref))
         elif cid in by_id:
@@ -480,6 +480,8 @@ def main():
     r.add_argument("--device", default="cpu", choices=["cpu", "gpu"])
     r.add_argument("--gpu-go", action="store_true", help="the owner said go for the card")
     r.add_argument("--threads", type=int, default=4)
+    r.add_argument("--vad", default="on", choices=["on", "off"],
+                   help="voice detection as the app runs it (on), or none: a command clip is all speech")
     r.add_argument("--out", default=None)
     a = ap.parse_args()
     if a.cmd == "prompts":
@@ -505,14 +507,15 @@ def main():
         import cardlock  # noqa: E402
         lock = cardlock.MachineCard(patience_s=5.0)
         lock.take("dictaphone command bench", "whisper ladder")
-    results = {"corpus": a.corpus, "lang": a.lang, "device": a.device, "threads": a.threads,
+    results = {"corpus": a.corpus, "lang": a.lang, "device": a.device, "threads": a.threads, "vad": a.vad,
                "clips": len(clips), "started": time.strftime("%Y-%m-%dT%H:%M:%S"), "runs": []}
     log_dir = tempfile.mkdtemp(prefix="cmdbench-logs-")
     try:
         for model in a.models.split(","):
             for mode in a.modes.split(","):
-                say(f"{Path(model).name} · {mode} · {a.device} · {len(clips)} clips")
-                run = (run_free if mode == "free" else run_guided)(model, clips, a.lang, a.device, a.threads, catalog, log_dir)
+                say(f"{Path(model).name} · {mode} · {a.device} · VAD {a.vad} · {len(clips)} clips")
+                run = (run_free if mode == "free" else run_guided)(model, clips, a.lang, a.device, a.threads, catalog,
+                                                                   log_dir, vad=a.vad == "on")
                 ms = [x["ms"] for x in run["rows"]]
                 run.update({"model": Path(model).name, "mode": mode,
                             "median_ms": round(statistics.median(ms)), "p90_ms": round(sorted(ms)[int(0.9 * (len(ms) - 1))]),
@@ -527,7 +530,8 @@ def main():
     finally:
         if lock:
             lock.give_back()
-    out = Path(a.out) if a.out else Path(a.corpus) / f"command-bench-{a.lang}-{a.device}-{time.strftime('%Y%m%d-%H%M%S')}.json"
+    tag = "" if a.vad == "on" else "-novad"
+    out = Path(a.out) if a.out else Path(a.corpus) / f"command-bench-{a.lang}-{a.device}{tag}-{time.strftime('%Y%m%d-%H%M%S')}.json"
     out.write_text(json.dumps(results, indent=1, ensure_ascii=False), encoding="utf-8")
     say(f"=== RESULT === {out}")
     return 0
