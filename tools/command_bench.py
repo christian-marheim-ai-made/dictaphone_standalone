@@ -82,11 +82,17 @@ def phrase_table(catalog, lang):
     return sorted(table, key=lambda t: -len(t[0]))
 
 
+def never_orders(catalog, lang):
+    """Every line that must not fire: ordinary talk ([negatives]) and words that are never orders
+    ([counterchecks], the owner's list of sound-alikes and retired words, 2026-09-26)."""
+    return catalog.get("negatives", {}).get(lang, []) + catalog.get("counterchecks", {}).get(lang, [])
+
+
 def expected_for(reference, catalog, lang):
     ref = words(reference)
     if not ref:
         return None
-    if ref in [words(n) for n in catalog.get("negatives", {}).get(lang, [])]:
+    if ref in [words(n) for n in never_orders(catalog, lang)]:
         return "none"
     for tokens, cid in phrase_table(catalog, lang):
         if ref == tokens:
@@ -95,6 +101,8 @@ def expected_for(reference, catalog, lang):
 
 
 def write_prompts(catalog=None, out_dir=None, takes=3):
+    # Commands are said `takes` times ("i say it 3 times ... for the same command"); a line that must not
+    # fire is said once: more different lines beat repeats of the same one.
     catalog = catalog or load_catalog()
     out_dir = Path(out_dir or CATALOG.parent)
     for lang, name in (("no", "Norwegian — say it the way you would in a fight (Bergensk)"),
@@ -109,9 +117,11 @@ def write_prompts(catalog=None, out_dir=None, takes=3):
                     lines.append(f"# command: {c['id']} — take {take} of {takes}")
                     lines.append(phrase)
         for neg in catalog.get("negatives", {}).get(lang, []):
-            for take in range(1, takes + 1):
-                lines.append(f"# command: none — must NOT fire: say it as ordinary talk (take {take} of {takes})")
-                lines.append(neg)
+            lines.append("# command: none — must NOT fire: say it as ordinary talk")
+            lines.append(neg)
+        for word in catalog.get("counterchecks", {}).get(lang, []):
+            lines.append("# command: none — counter-check, never an order: say it as the word it is")
+            lines.append(word)
         path = out_dir / f"record-{lang}.txt"
         path.write_text("\n".join(lines) + "\n", encoding="utf-8")
         spoken = sum(1 for line in lines if line and not line.startswith("#"))
@@ -427,21 +437,26 @@ def sync(corpus_dir, lang, catalog_path=CATALOG):
     changed = 0
     for rw in rewrites:
         cid, old, new = rw.get("command"), rw["original"], rw["text"]
-        header = "[negatives]" if cid in (None, "none") else None
-        block = False
+        headers = ("[negatives]", "[counterchecks]") if cid in (None, "none") else None
+        block = in_list = False
         for i, line in enumerate(lines):
             s = line.strip()
             if s.startswith("["):
-                block = (s == header) if header else False
+                block = (s in headers) if headers else False
+                in_list = False
                 continue
-            if not header and s == f'id = "{cid}"':
+            if not headers and s == f'id = "{cid}"':
                 block = True
                 continue
-            if block and s.startswith(f"{lang} = [") and f'"{old}"' in line:
+            if block and s.startswith(f"{lang} = ["):
+                in_list = True
+            if block and in_list and f'"{old}"' in line:
                 lines[i] = line.replace(f'"{old}"', '"' + new.replace('"', '') + '"', 1)
                 say(f"{cid or 'none'} ({lang}): \"{old}\" -> \"{new}\"")
                 changed += 1
                 break
+            if in_list and "]" in line:
+                in_list = False
         else:
             say(f"!! {cid or 'none'} ({lang}): \"{old}\" not found in {catalog_path} (already synced?)")
     out = "\n".join(lines)

@@ -86,51 +86,77 @@ defend right flank
 defend right flank
 # command: defend-right-flank — take 3 of 3
 defend right flank
-# command: none — must NOT fire: say it as ordinary talk (take 1 of 3)
+# command: none — must NOT fire: say it as ordinary talk
 don't attack
-# command: none — must NOT fire: say it as ordinary talk (take 2 of 3)
-don't attack
-# command: none — must NOT fire: say it as ordinary talk (take 3 of 3)
-don't attack
-# command: none — must NOT fire: say it as ordinary talk (take 1 of 3)
+# command: none — must NOT fire: say it as ordinary talk
 do not pull back
-# command: none — must NOT fire: say it as ordinary talk (take 2 of 3)
-do not pull back
-# command: none — must NOT fire: say it as ordinary talk (take 3 of 3)
-do not pull back
-# command: none — must NOT fire: say it as ordinary talk (take 1 of 3)
+# command: none — must NOT fire: say it as ordinary talk
 what's going on
-# command: none — must NOT fire: say it as ordinary talk (take 2 of 3)
-what's going on
-# command: none — must NOT fire: say it as ordinary talk (take 3 of 3)
-what's going on
-# command: none — must NOT fire: say it as ordinary talk (take 1 of 3)
+# command: none — must NOT fire: say it as ordinary talk
 that was close
-# command: none — must NOT fire: say it as ordinary talk (take 2 of 3)
-that was close
-# command: none — must NOT fire: say it as ordinary talk (take 3 of 3)
-that was close
-# command: none — must NOT fire: say it as ordinary talk (take 1 of 3)
+# command: none — must NOT fire: say it as ordinary talk
 nice one
-# command: none — must NOT fire: say it as ordinary talk (take 2 of 3)
-nice one
-# command: none — must NOT fire: say it as ordinary talk (take 3 of 3)
-nice one
-# command: none — must NOT fire: say it as ordinary talk (take 1 of 3)
+# command: none — must NOT fire: say it as ordinary talk
 it's on the right side
-# command: none — must NOT fire: say it as ordinary talk (take 2 of 3)
-it's on the right side
-# command: none — must NOT fire: say it as ordinary talk (take 3 of 3)
-it's on the right side
-# command: none — must NOT fire: say it as ordinary talk (take 1 of 3)
+# command: none — must NOT fire: say it as ordinary talk
 I'm going up to get something
-# command: none — must NOT fire: say it as ordinary talk (take 2 of 3)
-I'm going up to get something
-# command: none — must NOT fire: say it as ordinary talk (take 3 of 3)
-I'm going up to get something
-# command: none — must NOT fire: say it as ordinary talk (take 1 of 3)
+# command: none — must NOT fire: say it as ordinary talk
 turn the sound down a bit
-# command: none — must NOT fire: say it as ordinary talk (take 2 of 3)
-turn the sound down a bit
-# command: none — must NOT fire: say it as ordinary talk (take 3 of 3)
-turn the sound down a bit
+# command: none — must NOT fire: say it as ordinary talk
+where is it?
+# command: none — counter-check, never an order: say it as the word it is
+charge
+# command: none — counter-check, never an order: say it as the word it is
+retreat
+# command: none — counter-check, never an order: say it as the word it is
+hold position
+# command: none — counter-check, never an order: say it as the word it is
+defend
+# command: none — counter-check, never an order: say it as the word it is
+come to me
+# command: none — counter-check, never an order: say it as the word it is
+rally
+# command: none — counter-check, never an order: say it as the word it is
+forward
+# command: none — counter-check, never an order: say it as the word it is
+move up
+# command: none — counter-check, never an order: say it as the word it is
+back
+# command: none — counter-check, never an order: say it as the word it is
+move back
+# command: none — counter-check, never an order: say it as the word it is
+line
+# command: none — counter-check, never an order: say it as the word it is
+form a line
+# command: none — counter-check, never an order: say it as the word it is
+scatter
+# command: none — counter-check, never an order: say it as the word it is
+spread out
+# command: none — counter-check, never an order: say it as the word it is
+watch out
+# command: none — counter-check, never an order: say it as the word it is
+look there
+# command: none — counter-check, never an order: say it as the word it is
+drink
+# command: none — counter-check, never an order: say it as the word it is
+heal me
+# command: none — counter-check, never an order: say it as the word it is
+loot
+# command: none — counter-check, never an order: say it as the word it is
+pick up
+# command: none — counter-check, never an order: say it as the word it is
+map
+# command: none — counter-check, never an order: say it as the word it is
+open map
+# command: none — counter-check, never an order: say it as the word it is
+bag
+# command: none — counter-check, never an order: say it as the word it is
+open inventory
+# command: none — counter-check, never an order: say it as the word it is
+yes
+# command: none — counter-check, never an order: say it as the word it is
+do it
+# command: none — counter-check, never an order: say it as the word it is
+cancel
+# command: none — counter-check, never an order: say it as the word it is
+never mind

@@ -65,6 +65,9 @@ $env:DICTAPHONE_WEB = Join-Path $root 'web'
 # (git-ignored), one folder per script — the same files `dictaphone bench-record` writes.
 $env:DICTAPHONE_SCRIPTS = Join-Path $root 'fixtures'
 $env:DICTAPHONE_BENCH = Join-Path $root 'benchmark'
+# Voice commands are one or two words: the "sounds like English" check cannot judge them (it flagged
+# 8 of the first 15 command takes), so the commands profile runs without it.
+if ($Profile -eq 'commands') { $env:DICTAPHONE_LANGUAGE_CHECK = '0' }
 
 Write-Host ''
 Write-Host ('  Dictaphone [{0}] -> http://127.0.0.1:7867   (Ctrl+C to stop)' -f $Profile) -ForegroundColor Cyan

@@ -22,9 +22,10 @@
 #               hard-to-undo  engages the enemy
 #   opposite  the command(s) a mix-up with this one would be worst with; the game never guesses
 #             between them
-#   no / en   how it is said. The Norwegian is written in Bokmål (the bench's recognizer writes
-#             Bokmål); the owner records with the page on Nynorsk, which writes "høgre", "samla",
-#             "spreidd" — that comparison is for later (owner, 2026-09-25).
+#   no / en   how it is said. ONE Norwegian list, no Bokmål/Nynorsk split, written the way the owner
+#             says it: "my dialect is a mix of both and i never say things like "høgre", "samla" and
+#             "spreidd" but i do say "eg" and "kor e de?"" (owner, 2026-09-26). Only the commands
+#             he wrote are commands; every other word lives in [counterchecks] below.
 
 # --- the verbs ------------------------------------------------------------------------------------
 
@@ -136,12 +137,35 @@ no = ["forsvar høyre side"]
 en = ["defend right flank"]
 
 # --- must NEVER fire ------------------------------------------------------------------------------
-# Recorded and scored as "none": a negation of a command, ordinary talk, and ordinary sentences that
-# contain a command word (most commands are now one word). A negation that fires its command is the
-# worst error there is. DRAFTS: the owner rewrites any that is not natural Norwegian as he records.
+# Recorded once each and scored as "none". A negation that fires its command is the worst error there
+# is. Commands are said three times ("for the same command"); what must not fire is said once — more
+# different lines beat repeats of the same one.
 
+# Ordinary talk: a negated command, chatter, and ordinary sentences that contain a command word (most
+# commands are one word). DRAFTS: the owner rewrites any line that is not how he talks as he records.
 [negatives]
-no = ["ikke angrip", "ikkje trekk", "hva skjer nå", "det var nære på", "jeg må ta en pause",
-      "den står på høyre side", "jeg går opp og henter noe", "skru ned lyden litt"]
+no = ["ikke angrip", "ikkje trekk", "hva skjer nå", "det var nære på", "eg må ta en pause",
+      "den står på høyre side", "eg går opp og henter noe", "skru ned lyden litt", "kor e de?"]
 en = ["don't attack", "do not pull back", "what's going on", "that was close", "nice one",
-      "it's on the right side", "I'm going up to get something", "turn the sound down a bit"]
+      "it's on the right side", "I'm going up to get something", "turn the sound down a bit",
+      "where is it?"]
+
+# Counter-checks: words that are never orders. The owner: "keep them as a list of counter checks,
+# like words that sounds similar but they are never the words used. Like "høyre", right, and
+# "høyere" higher up in the air, not even a concept in our game." (2026-09-26). Three kinds:
+#   - his sound-alike: høyere;
+#   - sound-alike DRAFTS (mine, for him to keep, fix or drop): trykk (trekk), sprett (spredd),
+#     oppe (opp), nede (ned);
+#   - every word of the first draft that is not his: some of these contain or mean one of his
+#     commands ("trekk tilbake", "til angrep", "gå fram", "plukk opp", "still opp på linje", "spredt",
+#     "samle dere", "forsvar") — scored as "none" until he says they count as that command.
+[counterchecks]
+no = ["høyere", "trykk", "sprett", "oppe", "nede",
+      "til angrep", "trekk tilbake", "retrett", "hold stillingen", "forsvar", "kom til meg",
+      "samle dere", "gå fram", "bakover", "gå bakover", "på linje", "still opp på linje",
+      "spre dere", "spredt", "pass på", "se her", "drikk", "helbred meg", "plukk opp", "ta alt",
+      "kart", "åpne kartet", "sekken", "åpne sekken", "ja", "gjør det", "avbryt", "glem det"]
+en = ["charge", "retreat", "hold position", "defend", "come to me", "rally", "forward", "move up",
+      "back", "move back", "line", "form a line", "scatter", "spread out", "watch out", "look there",
+      "drink", "heal me", "loot", "pick up", "map", "open map", "bag", "open inventory", "yes",
+      "do it", "cancel", "never mind"]

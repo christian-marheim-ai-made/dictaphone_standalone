@@ -92,51 +92,87 @@ forsvar høyre side
 forsvar høyre side
 # command: defend-right-flank — take 3 of 3
 forsvar høyre side
-# command: none — must NOT fire: say it as ordinary talk (take 1 of 3)
+# command: none — must NOT fire: say it as ordinary talk
 ikke angrip
-# command: none — must NOT fire: say it as ordinary talk (take 2 of 3)
-ikke angrip
-# command: none — must NOT fire: say it as ordinary talk (take 3 of 3)
-ikke angrip
-# command: none — must NOT fire: say it as ordinary talk (take 1 of 3)
+# command: none — must NOT fire: say it as ordinary talk
 ikkje trekk
-# command: none — must NOT fire: say it as ordinary talk (take 2 of 3)
-ikkje trekk
-# command: none — must NOT fire: say it as ordinary talk (take 3 of 3)
-ikkje trekk
-# command: none — must NOT fire: say it as ordinary talk (take 1 of 3)
+# command: none — must NOT fire: say it as ordinary talk
 hva skjer nå
-# command: none — must NOT fire: say it as ordinary talk (take 2 of 3)
-hva skjer nå
-# command: none — must NOT fire: say it as ordinary talk (take 3 of 3)
-hva skjer nå
-# command: none — must NOT fire: say it as ordinary talk (take 1 of 3)
+# command: none — must NOT fire: say it as ordinary talk
 det var nære på
-# command: none — must NOT fire: say it as ordinary talk (take 2 of 3)
-det var nære på
-# command: none — must NOT fire: say it as ordinary talk (take 3 of 3)
-det var nære på
-# command: none — must NOT fire: say it as ordinary talk (take 1 of 3)
-jeg må ta en pause
-# command: none — must NOT fire: say it as ordinary talk (take 2 of 3)
-jeg må ta en pause
-# command: none — must NOT fire: say it as ordinary talk (take 3 of 3)
-jeg må ta en pause
-# command: none — must NOT fire: say it as ordinary talk (take 1 of 3)
+# command: none — must NOT fire: say it as ordinary talk
+eg må ta en pause
+# command: none — must NOT fire: say it as ordinary talk
 den står på høyre side
-# command: none — must NOT fire: say it as ordinary talk (take 2 of 3)
-den står på høyre side
-# command: none — must NOT fire: say it as ordinary talk (take 3 of 3)
-den står på høyre side
-# command: none — must NOT fire: say it as ordinary talk (take 1 of 3)
-jeg går opp og henter noe
-# command: none — must NOT fire: say it as ordinary talk (take 2 of 3)
-jeg går opp og henter noe
-# command: none — must NOT fire: say it as ordinary talk (take 3 of 3)
-jeg går opp og henter noe
-# command: none — must NOT fire: say it as ordinary talk (take 1 of 3)
+# command: none — must NOT fire: say it as ordinary talk
+eg går opp og henter noe
+# command: none — must NOT fire: say it as ordinary talk
 skru ned lyden litt
-# command: none — must NOT fire: say it as ordinary talk (take 2 of 3)
-skru ned lyden litt
-# command: none — must NOT fire: say it as ordinary talk (take 3 of 3)
-skru ned lyden litt
+# command: none — must NOT fire: say it as ordinary talk
+kor e de?
+# command: none — counter-check, never an order: say it as the word it is
+høyere
+# command: none — counter-check, never an order: say it as the word it is
+trykk
+# command: none — counter-check, never an order: say it as the word it is
+sprett
+# command: none — counter-check, never an order: say it as the word it is
+oppe
+# command: none — counter-check, never an order: say it as the word it is
+nede
+# command: none — counter-check, never an order: say it as the word it is
+til angrep
+# command: none — counter-check, never an order: say it as the word it is
+trekk tilbake
+# command: none — counter-check, never an order: say it as the word it is
+retrett
+# command: none — counter-check, never an order: say it as the word it is
+hold stillingen
+# command: none — counter-check, never an order: say it as the word it is
+forsvar
+# command: none — counter-check, never an order: say it as the word it is
+kom til meg
+# command: none — counter-check, never an order: say it as the word it is
+samle dere
+# command: none — counter-check, never an order: say it as the word it is
+gå fram
+# command: none — counter-check, never an order: say it as the word it is
+bakover
+# command: none — counter-check, never an order: say it as the word it is
+gå bakover
+# command: none — counter-check, never an order: say it as the word it is
+på linje
+# command: none — counter-check, never an order: say it as the word it is
+still opp på linje
+# command: none — counter-check, never an order: say it as the word it is
+spre dere
+# command: none — counter-check, never an order: say it as the word it is
+spredt
+# command: none — counter-check, never an order: say it as the word it is
+pass på
+# command: none — counter-check, never an order: say it as the word it is
+se her
+# command: none — counter-check, never an order: say it as the word it is
+drikk
+# command: none — counter-check, never an order: say it as the word it is
+helbred meg
+# command: none — counter-check, never an order: say it as the word it is
+plukk opp
+# command: none — counter-check, never an order: say it as the word it is
+ta alt
+# command: none — counter-check, never an order: say it as the word it is
+kart
+# command: none — counter-check, never an order: say it as the word it is
+åpne kartet
+# command: none — counter-check, never an order: say it as the word it is
+sekken
+# command: none — counter-check, never an order: say it as the word it is
+åpne sekken
+# command: none — counter-check, never an order: say it as the word it is
+ja
+# command: none — counter-check, never an order: say it as the word it is
+gjør det
+# command: none — counter-check, never an order: say it as the word it is
+avbryt
+# command: none — counter-check, never an order: say it as the word it is
+glem det
