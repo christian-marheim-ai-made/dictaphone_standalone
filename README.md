@@ -1,5 +1,12 @@
 # Dictaphone
 
+
+To finish installation you need to download the following files due to licensing:
+/models/ggml-large-v3.bin
+/models/ggml-silero-v5.1.2.bin
+/bin/whisper-cpu/*
+/bin/whisper-cublas/*
+
 A local, hardened **speech-to-text dictaphone** for English and Norwegian — no listener, no
 conversation, no streaming. You record a thought; the machine transcribes it accurately; you fix
 what was misheard; the clean text lands on your clipboard and in a file. What you fix, it learns.
