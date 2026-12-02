@@ -1,11 +1,6 @@
 # Dictaphone
 
 
-To finish installation you need to download the following files due to licensing:
-- /models/ggml-large-v3.bin
-- /models/ggml-silero-v5.1.2.bin
-- /bin/whisper-cpu/*
-- /bin/whisper-cublas/*
 
 A local, hardened **speech-to-text dictaphone** for English and Norwegian — no listener, no
 conversation, no streaming. You record a thought; the machine transcribes it accurately; you fix
@@ -20,6 +15,13 @@ Everything runs on **this machine only** (loopback, single user, no auth). Audio
 Design and decisions: [`docs/PLAN.md`](docs/PLAN.md). The Norwegian + integration program:
 [`docs/PLAN-NORWEGIAN-INTEGRATION.md`](docs/PLAN-NORWEGIAN-INTEGRATION.md). Every model and engine,
 with source, hash and measurements: [`docs/MODELS.md`](docs/MODELS.md).
+
+# Installation
+To finish installation you need to download the following files due to licensing:
+- /models/ggml-large-v3.bin
+- /models/ggml-silero-v5.1.2.bin
+- /bin/whisper-cpu/*
+- /bin/whisper-cublas/*
 
 ## Quick start
 
